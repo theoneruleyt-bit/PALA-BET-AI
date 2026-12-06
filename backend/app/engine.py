@@ -21,7 +21,7 @@ _validating: set = set()
 # Production settings. Chosen by walk-forward backtests against real odds
 # (see /v3/backtest/{league}?blend=..&shots_mix=..). blend = model weight
 # when pooling with the market's implied probabilities.
-CONFIG = {'blend': 1.0, 'shots_mix': 0.0}
+CONFIG = {'blend': 0.3, 'shots_mix': 0.5}
 
 METHOD = 'Dixon-Coles (takım hücum/savunma gücü, rakip gücü, ev avantajı, zaman ağırlığı, beraberlik düzeltmesi)'
 DISCLAIMER = 'Olasılık tahminidir, garanti değildir. Bahis oranları da güçlü modellere dayanır; uzun vadede kazanmak zordur.'
@@ -52,6 +52,14 @@ def _team_form(matches, team, before, n=5):
     return ''.join(form)
 
 
+def _h2h(matches, home, away, before, n=6):
+    if not home or not away:
+        return []
+    games = [m for m in matches if {m['home'], m['away']} == {home, away} and m['date'] < before][-n:]
+    return [{'date': m['date'].date().isoformat(), 'home': m['home'], 'away': m['away'],
+             'hg': m['hg'], 'ag': m['ag']} for m in reversed(games)]
+
+
 def predict_match(league: str, home: str, away: str, *, kickoff: datetime | None = None, odds: dict | None = None):
     model, matches, source = get_model(league)
     known = model.teams
@@ -77,6 +85,7 @@ def predict_match(league: str, home: str, away: str, *, kickoff: datetime | None
                           'under25': mk['goal_lines']['2.5']['under'], 'btts': mk['btts']['yes']},
         'markets': mk,
         'form': {'home': _team_form(matches, h, before) if h else '', 'away': _team_form(matches, a, before) if a else ''},
+        'h2h': _h2h(matches, h, a, before),
         'value': assess(decision, odds, enabled=gate_ok, gate_reason=gate_reason),
         'confidence': confidence,
         'model': {'method': METHOD, 'fitted_at': model.fitted_at.isoformat(), 'training_matches': model.n_matches,
@@ -107,23 +116,37 @@ def find_odds(league, home, away, kickoff=None):
 
 
 def upcoming(league: str, days: int = 10):
-    """Predictions for upcoming fixtures, with odds and value flags when available."""
+    """Predictions for upcoming fixtures, with odds and value flags when available.
+
+    Fixture list (and display names) come from the fixture feed when it exists;
+    football-data's fixtures.csv only lists the next few days but carries odds,
+    so odds are attached by team-name matching.
+    """
     cfg = LEAGUES.get(league)
     if cfg is None:
         raise HistoryError('Unknown league')
     now = datetime.now(timezone.utc)
-    fixtures = []
+    lo, hi = now - timedelta(hours=3), now + timedelta(days=days)
+    fd = []
     if 'fd' in cfg:
         try:
-            fixtures = [(m['home'], m['away'], m['date'], m.get('odds')) for m in load_fd_upcoming(cfg['fd'])]
+            fd = [m for m in load_fd_upcoming(cfg['fd']) if lo <= m['date'] <= hi]
         except Exception:
-            fixtures = []
-    if not fixtures:
-        fixtures = [(h, a, d, None) for h, a, d in _fallback_fixtures(league)]
-    fixtures = [f for f in fixtures if now - timedelta(hours=3) <= f[2] <= now + timedelta(days=days)]
+            fd = []
+    feed = [f for f in _fallback_fixtures(league) if lo <= f[2] <= hi]
+    fixtures = []
+    if feed:
+        fd_names = sorted({x['home'] for x in fd} | {x['away'] for x in fd})
+        for h, a, d in feed:
+            rh, ra = resolve_team(h, fd_names), resolve_team(a, fd_names)
+            odds = next((x.get('odds') for x in fd if rh and ra and x['home'] == rh and x['away'] == ra
+                         and abs((x['date'] - d).total_seconds()) < 3 * 86400), None)
+            fixtures.append((h, a, d, odds))
+    else:
+        fixtures = [(m['home'], m['away'], m['date'], m.get('odds')) for m in fd]
     out = []
     for h, a, d, odds in sorted(fixtures, key=lambda f: f[2]):
-        p = predict_match(league, h, a, kickoff=d, odds=odds)
+        p = predict_match(league, h, a, kickoff=d, odds=odds if odds else {})
         out.append({'utc_date': d.isoformat(), **{k: p[k] for k in ('home', 'away', 'expected_goals', 'probabilities', 'form', 'value', 'confidence')}})
     picks = [x for x in out if x['value'].get('recommendation')]
     return {'league': league, 'name': cfg['name'], 'matches': out, 'value_picks': len(picks),
@@ -215,7 +238,7 @@ def research_payload(league: str, home: str, away: str, kickoff: datetime | None
     sample_a = round(get_model(league)[0].weights_by_team.get(p['matched_teams']['away'] or '', 0))
     analysis = {'probabilities': p['probabilities'], 'goal_rates': p['expected_goals'],
                 'sample': {'home': sample_h, 'away': sample_a}, 'method': METHOD,
-                'disclaimer': DISCLAIMER, 'form': p['form'], 'confidence': p['confidence']}
+                'disclaimer': DISCLAIMER, 'form': p['form'], 'confidence': p['confidence'], 'h2h': p['h2h']}
     markets = {k: mk[k] for k in ('goal_lines', 'team_goals', 'double_chance', 'correct_score_top5', 'btts')}
     markets.update({'first_half': 'unavailable', 'corners': 'unavailable', 'cards': 'unavailable'})
     return analysis, markets, p

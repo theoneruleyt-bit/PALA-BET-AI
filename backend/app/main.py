@@ -16,7 +16,7 @@ from .history import LEAGUES as ENGINE_LEAGUES, HistoryError
 
 FREE_LEAGUE_NAMES = {'BL1':'Bundesliga','BL2':'2. Bundesliga','BL3':'3. Liga','UCL':'Şampiyonlar Ligi','DFB':'Almanya Kupası','PLFREE':'Premier League (topluluk)','LALIGA':'La Liga (topluluk)','UEL':'Avrupa Ligi','WBL':'Kadınlar Bundesliga','NLA':'Uluslar Ligi A','RLN':'Regionalliga Nord','RLNO':'Regionalliga Nordost'}
 
-app = FastAPI(title='PALA AI SCORE - Research API', version='3.1.0')
+app = FastAPI(title='PALA AI SCORE - Research API', version='3.2.0')
 
 _RESEARCH_CACHE = {}
 _RESEARCH_LOCK = Lock()
@@ -45,7 +45,7 @@ class MatchInput(BaseModel):
 
 @app.get('/health')
 def health():
-    return {'status':'ok','version':'3.1.0','mode':'research','keyless_leagues':list(LEAGUES)}
+    return {'status':'ok','version':'3.2.0','mode':'research','keyless_leagues':list(LEAGUES)}
 
 @app.get('/leagues')
 def leagues():

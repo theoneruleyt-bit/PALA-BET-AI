@@ -127,6 +127,7 @@ def test_v3_endpoints_offline(monkeypatch):
     body = r.json()
     assert body['probabilities']['home'] > 0.6
     assert body['value']['status'] == 'ok'
+    assert len(body['h2h']) == 6 and {body['h2h'][0]['home'], body['h2h'][0]['away']} == {'Strong', 'Poor'}
     assert c.get('/v3/ratings/TR1').json()['teams'][0]['team'] == 'Strong'
     assert c.get('/v3/predict/XX', params={'home': 'a', 'away': 'b'}).status_code == 400
     assert c.get('/v3/predict/TR1', params={'home': 'a', 'away': 'b', 'odds_home': 1, 'odds_draw': 3, 'odds_away': 3}).status_code == 422
@@ -179,3 +180,21 @@ def test_engine_gate_uses_cached_backtest(monkeypatch):
     ok, reason = engine.recommendation_gate('BL1')
     assert not ok and 'yenemedi' in reason
     engine._backtests.clear()
+
+
+def test_upcoming_uses_feed_names_and_attaches_odds(monkeypatch):
+    m = synthetic()
+    now = datetime.now(timezone.utc)
+    monkeypatch.setattr(engine, 'load_history', lambda league, n_seasons=4: (m, 'synthetic'))
+    monkeypatch.setattr(engine, '_validating', {'TR1'})
+    monkeypatch.setattr(engine, '_fallback_fixtures', lambda league: [
+        ('Strong FC', 'Poor SK', now + timedelta(days=1)), ('Good', 'Weak', now + timedelta(days=6))])
+    monkeypatch.setattr(engine, 'load_fd_upcoming', lambda div: [
+        {'home': 'Strong', 'away': 'Poor', 'date': now + timedelta(days=1, hours=1), 'odds': {'H': 1.5, 'D': 4.2, 'A': 7.0}}])
+    engine._models.clear(); engine._backtests.clear()
+    res = engine.upcoming('TR1')
+    assert [x['home'] for x in res['matches']] == ['Strong FC', 'Good']      # feed display names, both days
+    assert res['matches'][0]['value']['status'] == 'ok'                     # odds attached by name
+    assert res['matches'][1]['value']['status'] == 'no_odds'
+    assert res['matches'][1]['probabilities']['home'] > 0
+    engine._models.clear()

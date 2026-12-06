@@ -178,7 +178,7 @@ internal fun ValuePanel(base: String, league: String, home: String, away: String
                     try {
                         val url = "${base.trimEnd('/')}/v3/predict/$league?home=${enc(home)}&away=${enc(away)}&odds_home=$d1&odds_draw=$dx&odds_away=$d2"
                         custom = withContext(Dispatchers.IO) { request(url) }.optJSONObject("value")
-                    } catch (e: Exception) { err = e.message ?: "Hesaplanamadı" } finally { busy = false }
+                    } catch (e: Exception) { err = friendlyError(e) } finally { busy = false }
                 }
             }) { Text(if (busy) "Hesaplanıyor…" else "Oranlarımla değer hesapla") }
             err?.let { Text(it, color = loss, fontSize = 12.sp) }
@@ -203,11 +203,13 @@ internal fun AnalysisCenter(base: String, league: String, leagueName: String, mo
         loading = true
         val path = when (tab) { 0 -> "/v3/upcoming/$league?days=10"; 1 -> "/v3/ratings/$league"; else -> "/v3/backtest/$league" }
         try { data = withContext(Dispatchers.IO) { request(base.trimEnd('/') + path, reload > 0) } }
-        catch (e: Exception) { error = e.message ?: "Bağlantı kurulamadı" }
+        catch (e: Exception) { error = friendlyError(e) }
         finally { loading = false }
     }
-    Column(modifier.padding(horizontal = 18.dp)) {
-        Text("Analiz merkezi", fontSize = 25.sp, color = white, fontWeight = FontWeight.Bold)
+    Column(modifier) {
+      AppHeader()
+      Column(Modifier.padding(horizontal = 16.dp)) {
+        Text("Analiz merkezi", style = MaterialTheme.typography.headlineMedium)
         Text("$leagueName • Dixon-Coles modeli", color = muted, fontSize = 12.sp)
         Spacer(Modifier.height(10.dp))
         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
@@ -218,12 +220,13 @@ internal fun AnalysisCenter(base: String, league: String, leagueName: String, mo
         }
         Spacer(Modifier.height(10.dp))
         when {
-            league !in engineLeagues -> MessageCard("Bu lig desteklenmiyor", "Yeni tahmin motoru şu ligleri kapsar: Süper Lig, Bundesliga, 2. Bundesliga, Premier League, La Liga, Serie A, Ligue 1. Maçlar ekranından lig değiştirebilirsin.")
+            league !in engineLeagues -> MessageCard("Bu lig desteklenmiyor", "Yeni tahmin motoru şu ligleri kapsar: Süper Lig, Premier League, La Liga, Bundesliga, 2. Bundesliga. Ligler ekranından lig değiştirebilirsin.")
             loading -> Row(verticalAlignment = Alignment.CenterVertically) { CircularProgressIndicator(Modifier.size(22.dp)); Spacer(Modifier.width(10.dp)); Text(if (tab == 2) "Geçmiş sezonlar test ediliyor, bu bir dakika sürebilir…" else "Yükleniyor…", color = white) }
-            error != null -> { MessageCard("Veri alınamadı", "$error. Sunucu uyuyorsa ilk istek 30-60 saniye sürebilir."); TextButton(onClick = { reload++ }) { Text("Tekrar dene", color = mint) } }
+            error != null -> { MessageCard("Veri alınamadı", error ?: "", "Tekrar dene") { reload++ } }
             data != null -> when (tab) { 0 -> UpcomingList(data!!); 1 -> RatingsList(data!!); else -> ReportCard(data!!) }
         }
     }
+}
 }
 
 @Composable

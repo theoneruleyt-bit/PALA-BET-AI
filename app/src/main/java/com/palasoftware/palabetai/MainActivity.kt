@@ -1,33 +1,29 @@
 package com.palasoftware.palabetai
 
+import android.content.SharedPreferences
 import android.os.Bundle
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.*
-import java.time.LocalDate
-import java.time.temporal.ChronoUnit
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.activity.compose.BackHandler
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -36,398 +32,619 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
-import java.net.HttpURLConnection
-import java.net.URL
-import java.time.Instant
-import java.time.ZoneId
-import java.time.format.DateTimeFormatter
-import java.util.Locale
+import java.time.LocalDate
+import java.time.temporal.ChronoUnit
 
-internal val bg = Color(0xFF07111E)
-internal val surface = Color(0xFF142738)
-internal val surface2 = Color(0xFF20394D)
-internal val mint = Color(0xFF34D6A1)
-internal val purple = Color(0xFFB375F5)
-internal val muted = Color(0xFFA9BBC7)
-internal val white = Color(0xFFF5F8FC)
-private val leagues = listOf("TR1" to "🇹🇷 Süper Lig 2026/27", "BL1" to "Bundesliga", "BL2" to "2. Bundesliga", "BL3" to "3. Liga", "UCL" to "Şampiyonlar Ligi", "UEL" to "Avrupa Ligi", "DFB" to "Almanya Kupası", "PLFREE" to "Premier League (topluluk)", "LALIGA" to "La Liga (topluluk)", "WBL" to "Kadınlar Bundesliga", "NLA" to "Uluslar Ligi A", "RLN" to "Regionalliga Nord", "RLNO" to "Regionalliga Nordost", "PL" to "Premier League*", "PD" to "La Liga*", "SA" to "Serie A*", "FL1" to "Ligue 1*")
-private data class Match(val id:String,val home:String,val away:String,val utc:String,val status:String)
-private data class Fixtures(val matches:List<Match>,val source:String,val fetched:String)
-private data class League(val code:String,val name:String)
-private data class ExtendedMarkets(val goalLines:List<Pair<String,Double>>,val scores:List<Pair<String,Double>>,val teamGoals:List<Pair<String,Double>>,val eventMarkets:JSONObject?)
-private suspend fun loadTurkishLeagues(base:String):List<League> = withContext(Dispatchers.IO) {
-    val j=request("${base.trimEnd('/')}/leagues")
-    val arr=j.optJSONArray("turkish_discovery") ?: return@withContext emptyList()
-    (0 until arr.length()).mapNotNull { i ->
-        val x=arr.optJSONObject(i) ?: return@mapNotNull null
-        val code=x.optString("code");val name=x.optString("name")
-        if(code.startsWith("TR:") && name.isNotBlank()) League(code,name) else null
-    }.distinctBy { it.code }
-}
-private fun extendedMarkets(response:JSONObject):ExtendedMarkets? {
-    val j=response.optJSONObject("markets") ?: return null
-    val goal=j.optJSONObject("goal_lines")
-    val lines=goal?.keys()?.asSequence()?.toList()?.sortedBy { it.toDoubleOrNull() ?: 99.0 }?.mapNotNull { key ->
-        val over=goal.optJSONObject(key)?.optDouble("over") ?: return@mapNotNull null
-        "${key} Üst" to over
-    } ?: emptyList()
-    val score=j.optJSONArray("correct_score_top5")
-    val scores=if(score==null) emptyList() else (0 until score.length()).mapNotNull { i ->
-        val item=score.optJSONObject(i) ?: return@mapNotNull null
-        item.optString("score") to item.optDouble("probability")
+private lateinit var appPrefs: SharedPreferences
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        appPrefs = getSharedPreferences("pala_ai_score", MODE_PRIVATE)
+        @Suppress("DEPRECATION")
+        window.statusBarColor = android.graphics.Color.rgb(7, 17, 30)
+        @Suppress("DEPRECATION")
+        window.navigationBarColor = android.graphics.Color.rgb(17, 31, 46)
+        setContent { PalaTheme { App() } }
     }
-    val tg=j.optJSONObject("team_goals")
-    val team=if(tg==null) emptyList() else tg.keys().asSequence().toList().sorted().map { it.replace('_',' ') to tg.optDouble(it) }
-    return ExtendedMarkets(lines,scores,team,response.optJSONObject("event_markets"))
 }
-private data class Analysis(val home:Double,val draw:Double,val away:Double,val btts:Double,val over:Double,val under:Double,val homeSample:Int,val awaySample:Int,val homeGoals:Double?,val awayGoals:Double?,val method:String)
-internal fun local(value:String):String = try { DateTimeFormatter.ofPattern("dd.MM.yyyy • HH:mm").withZone(ZoneId.systemDefault()).format(Instant.parse(value)) } catch (_:Exception) { value }
-internal fun percentage(n:Double):String = String.format(Locale.US,"%.1f%%",n*100)
-internal val httpCache = mutableMapOf<String,Pair<Long,String>>()
-internal val httpCacheLock = Any()
-internal fun request(url:String, forceRefresh:Boolean=false):JSONObject {
-    val now=System.currentTimeMillis()
-    if(!forceRefresh) synchronized(httpCacheLock) {
-        val cached=httpCache[url]
-        val ttl=if(url.contains("/research/")) 600000L else 180000L
-        if(cached!=null && now-cached.first<ttl) return JSONObject(cached.second)
-    }
-    val conn = URL(url).openConnection() as HttpURLConnection
-    conn.connectTimeout = 15000
-    conn.readTimeout = if(url.contains("/v3/backtest") || url.contains("/validation")) 120000 else 45000
-    try {
-        if(conn.responseCode != 200) throw IllegalStateException("HTTP ${conn.responseCode}")
-        val body=conn.inputStream.bufferedReader().use { it.readText() }
-        synchronized(httpCacheLock) {
-            if(httpCache.size>150) httpCache.clear()
-            httpCache[url]=System.currentTimeMillis() to body
-        }
-        return JSONObject(body)
-    } finally { conn.disconnect() }
-}
-private suspend fun fixtures(base:String,league:String,forceRefresh:Boolean=false):Fixtures = withContext(Dispatchers.IO) {
-    require(base.startsWith("https://")) { "HTTPS adresi gerekli" }
-    val j = request("${base.trimEnd('/')}/fixtures/$league",forceRefresh)
-    if(j.optString("mode") != "provider") throw IllegalStateException("Sağlayıcı verisi doğrulanamadı")
-    val arr = j.getJSONArray("matches")
-    val matches = (0 until arr.length()).mapNotNull { i ->
-        val m=arr.getJSONObject(i)
-        val h=m.optString("home");val a=m.optString("away")
-        if(h.isBlank() || a.isBlank()) null else Match(m.optString("id"),h,a,m.optString("utc_date"),m.optString("status"))
-    }
-    Fixtures(matches,j.optString("source"),j.optString("fetched_at"))
-}
-private fun analysis(response:JSONObject):Analysis? {
-    val j=response.optJSONObject("analysis") ?: return null
-    val p=j.getJSONObject("probabilities");val n=j.getJSONObject("sample");val goals=j.optJSONObject("goal_rates")
-    return Analysis(p.getDouble("home"),p.getDouble("draw"),p.getDouble("away"),p.getDouble("btts"),p.getDouble("over25"),p.getDouble("under25"),n.getInt("home"),n.getInt("away"),goals?.optDouble("home")?.takeUnless { it.isNaN() },goals?.optDouble("away")?.takeUnless { it.isNaN() },j.optString("method","Poisson + geçmiş gol ortalamaları"))
-}
-private lateinit var appPrefs: android.content.SharedPreferences
-private fun getPrefsHolder():android.content.SharedPreferences = appPrefs
-class MainActivity:ComponentActivity() {
-    override fun onCreate(savedInstanceState:Bundle?) { super.onCreate(savedInstanceState);appPrefs=getSharedPreferences("pala_ai_score",MODE_PRIVATE);window.statusBarColor=android.graphics.Color.rgb(7,19,29);window.navigationBarColor=android.graphics.Color.rgb(7,19,29);setContent { App() } }
-}
-@Composable private fun App() {
-    val base=BuildConfig.API_BASE_URL
-    val prefs=remember { getPrefsHolder() }
-    var league by remember { mutableStateOf(prefs.getString("default_league","TR1") ?: "TR1") }
-    var turkish by remember { mutableStateOf<List<League>>(emptyList()) }
-    var expanded by remember { mutableStateOf<ExtendedMarkets?>(null) }
-    // Historical community Turkish leagues are deliberately hidden; only current fixtures are selectable.
-    var search by remember { mutableStateOf("") }
+
+private val dayFilters = listOf("Bugün", "Yarın", "7 gün", "Tümü")
+
+@Composable
+private fun App() {
+    val base = BuildConfig.API_BASE_URL
+    val prefs = remember { appPrefs }
+    var league by remember { mutableStateOf(prefs.getString("default_league", "TR1") ?: "TR1") }
     var section by remember { mutableIntStateOf(0) }
-    var dayFilter by remember { mutableIntStateOf(prefs.getInt("default_day",0)) }
-    var showOnlyFavorites by remember { mutableStateOf(false) }
-    var showAllSeason by remember { mutableStateOf(false) }
+    var dayFilter by remember { mutableIntStateOf(prefs.getInt("default_day", 2)) }
     var favorites by remember { mutableStateOf(prefs.getStringSet("favorites", emptySet())?.toSet() ?: emptySet()) }
     var compactCards by remember { mutableStateOf(prefs.getBoolean("compact_cards", false)) }
     var showSource by remember { mutableStateOf(prefs.getBoolean("show_source", true)) }
-    var lightTheme by remember { mutableStateOf(prefs.getBoolean("light_theme", false)) }
-    var networkStatus by remember { mutableStateOf("Bekleniyor") }
-    fun matchKey(m:Match)="$league:${m.id}"
-    fun toggleFavorite(m:Match) {
-        val key=matchKey(m)
-        favorites=if(key in favorites) favorites-key else favorites+key
-        prefs.edit().putStringSet("favorites",favorites).apply()
-    }
-    var result by remember { mutableStateOf<Fixtures?>(null) }
+    var networkOk by remember { mutableStateOf<Boolean?>(null) }
+
+    var fixtures by remember { mutableStateOf<Fixtures?>(null) }
+    var quick by remember { mutableStateOf<List<JSONObject>>(emptyList()) }
     var error by remember { mutableStateOf<String?>(null) }
-    var selected by remember { mutableStateOf<Match?>(null) }
-    BackHandler(enabled=selected != null) { selected=null }
     var loading by remember { mutableStateOf(false) }
     var refresh by remember { mutableIntStateOf(0) }
-    var estimate by remember { mutableStateOf<Analysis?>(null) }
-    var analysisLoading by remember { mutableStateOf(false) }
-    var analysisError by remember { mutableStateOf<String?>(null) }
-    var research by remember { mutableStateOf<JSONObject?>(null) }
-    LaunchedEffect(league,refresh) {
-        selected=null;result=null;error=null
-        if(base.isBlank()) return@LaunchedEffect
-        loading=true
-        try { result=fixtures(base,league,refresh>0);networkStatus="Bağlandı" }
-        catch(e:Exception) { error=e.message ?: "Bağlantı kurulamadı";networkStatus="Bağlantı sorunu" }
-        finally { loading=false }
-    }
-    LaunchedEffect(selected?.id,league) {
-        estimate=null;expanded=null;analysisError=null;research=null
-        val m=selected ?: return@LaunchedEffect
-        if(base.isBlank() || (league !in listOf("BL1","BL2","BL3","UCL","UEL","DFB","PLFREE","LALIGA","WBL","NLA","RLN","RLNO","TR1") && !league.startsWith("TR:"))) return@LaunchedEffect
-        analysisLoading=true
-        try {
-            val response=withContext(Dispatchers.IO) { request("${base.trimEnd('/')}/research/$league/${m.id}") }
-            research=response
-            estimate=analysis(response)
-            expanded=extendedMarkets(response)
-        } catch(e:Exception) { analysisError=e.message ?: "Analiz alınamadı" } finally { analysisLoading=false }
-    }
-    MaterialTheme(colorScheme=darkColorScheme(primary=mint,secondary=mint,tertiary=mint,background=bg,surface=surface,onBackground=white,onSurface=white)) {
-        Column(Modifier.fillMaxSize().background(bg).statusBarsPadding().navigationBarsPadding()) {
-            Row(Modifier.fillMaxWidth().padding(start=18.dp,end=18.dp,top=5.dp,bottom=8.dp),verticalAlignment=Alignment.CenterVertically) {
-                Box(Modifier.size(42.dp).clip(RoundedCornerShape(12.dp)).background(surface2),contentAlignment=Alignment.Center) {
-                    Icon(Icons.Filled.SportsSoccer,contentDescription=null,tint=mint,modifier=Modifier.size(28.dp))
-                }
-                Spacer(Modifier.width(10.dp))
-                Column(Modifier.weight(1f)) {
-                    Text("PALA AI SCORE",color=mint,fontSize=21.sp,fontWeight=FontWeight.Black,maxLines=1)
-                    Text("FUTBOL ANALİZİ  •  ${BuildConfig.VERSION_NAME}",color=muted,fontSize=10.sp,letterSpacing=.5.sp)
-                }
-                if(selected==null) IconButton(onClick={section=4}) { Icon(Icons.Filled.Settings,contentDescription="Ayarlar",tint=muted) }
-            }
-            if(selected == null && section==4) {
-                Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(20.dp),verticalArrangement=Arrangement.spacedBy(16.dp)) {
-                    Text("Ayarlar",fontSize=27.sp,color=white,fontWeight=FontWeight.Bold)
-                    Text("Görünüm, lig ve veri tercihleri",color=muted)
-                    Panel { Row(verticalAlignment=Alignment.CenterVertically) { Icon(Icons.Filled.CheckCircle,contentDescription=null,tint=if(networkStatus=="Bağlandı") mint else muted);Spacer(Modifier.width(8.dp));Column { Text("API durumu: $networkStatus",color=white);Text("Sunucu: Render • Yalnızca HTTPS",color=muted,fontSize=11.sp) } } }
-                    Panel { Row(verticalAlignment=Alignment.CenterVertically) { Column(Modifier.weight(1f)) { Text("Kompakt maç kartları",color=white);Text("Ekranda daha fazla maç göster",color=muted,fontSize=12.sp) };Switch(checked=compactCards,onCheckedChange={compactCards=it;prefs.edit().putBoolean("compact_cards",it).apply()}) } }
-                    Panel { Row(verticalAlignment=Alignment.CenterVertically) { Column(Modifier.weight(1f)) { Text("Veri kaynağını göster",color=white);Text("Analizlerin hangi kaynaktan geldiğini belirt",color=muted,fontSize=12.sp) };Switch(checked=showSource,onCheckedChange={showSource=it;prefs.edit().putBoolean("show_source",it).apply()}) } }
-                    Panel {
-                        Text("Varsayılan lig",color=mint,fontWeight=FontWeight.Bold)
-                        var settingsLeaguePicker by remember { mutableStateOf(false) }
-                        OutlinedButton(onClick={settingsLeaguePicker=true},modifier=Modifier.fillMaxWidth()) { Text(leagues.firstOrNull{it.first==league}?.second ?: league,color=white) }
-                        if(settingsLeaguePicker) AlertDialog(onDismissRequest={settingsLeaguePicker=false},title={Text("Varsayılan lig")},text={
-                            Column(Modifier.heightIn(max=360.dp).verticalScroll(rememberScrollState())) {
-                                leagues.forEach { (code,name) -> Text(name,Modifier.fillMaxWidth().clickable { league=code;prefs.edit().putString("default_league",code).apply();settingsLeaguePicker=false }.padding(12.dp),color=white) }
-                            }
-                        },confirmButton={TextButton(onClick={settingsLeaguePicker=false}){Text("Kapat")}},containerColor=surface)
-                        Text("Varsayılan tarih filtresi",color=white,fontSize=13.sp)
-                        Row(Modifier.horizontalScroll(rememberScrollState())) {
-                            listOf("Bugün","Yarın","7 gün","Tümü").forEachIndexed { i,label ->
-                                FilterChip(selected=dayFilter==i,onClick={dayFilter=i;prefs.edit().putInt("default_day",i).apply()},label={Text(label)},modifier=Modifier.padding(end=5.dp))
-                            }
-                        }
-                    }
-                    Panel { Text("Veri güncelliği",color=mint,fontWeight=FontWeight.Bold);Text("Fikstürler 3 dakika, analizler 10 dakika bellekte saklanır. Yenile düğmesi fikstürü tekrar indirir.",color=white,fontSize=13.sp) }
-                    Panel { Text("Tahminlerin sınırları",color=mint,fontWeight=FontWeight.Bold);Text("Gol modeli (Dixon-Coles) son 4 sezonun sonuçlarını, rakip gücünü ve ev avantajını kullanır. Sakatlık ve kadro bilgisi henüz modele dahil değil. Bahis oranları da güçlü modellere dayanır; yalnızca model ile oran arasında belirgin fark olduğunda oynamak mantıklıdır. Kazanç garantisi yoktur.",color=white,fontSize=13.sp) }
-                    OutlinedButton(onClick={synchronized(httpCacheLock){httpCache.clear()};refresh++},modifier=Modifier.fillMaxWidth()) { Text("Önbelleği temizle ve yeniden yükle",color=mint) }
-                    Text("PALA AI SCORE • ${BuildConfig.VERSION_NAME}",color=muted,fontSize=12.sp)
-                }
-            } else if(selected == null && section==3) {
-                AnalysisCenter(base,league,leagues.firstOrNull{it.first==league}?.second ?: league,Modifier.weight(1f))
-            } else if(selected == null) {
-                Column(Modifier.weight(1f).padding(horizontal=18.dp)) {
-                    Text(when(section){1->"Favori maçlar";2->"Ligler";3->"Analiz merkezi";else->"Maç merkezi"},fontSize=25.sp,color=white,fontWeight=FontWeight.Bold)
-                    Text("Güncel fikstür  •  Veriye dayalı olasılıklar",color=muted,fontSize=12.sp)
-                    Spacer(Modifier.height(10.dp))
-                    Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-                        DashboardStat("Lig",(leagues.firstOrNull{it.first==league}?.second ?: league).dropWhile{ !it.isLetterOrDigit() }.substringBefore(" 20").removeSuffix("*"),Modifier.weight(1f))
-                        DashboardStat("Maç",result?.matches?.count{it.status!="FINISHED"}?.toString() ?: "—",Modifier.weight(1f))
-                        DashboardStat("Durum",if(loading) "Yükleniyor" else if(error!=null) "Hata" else "Hazır",Modifier.weight(1f))
-                    }
-                    Spacer(Modifier.height(16.dp))
-                    Text("LİG SEÇİMİ",color=mint,fontWeight=FontWeight.Bold,fontSize=12.sp,letterSpacing=1.sp)
-                    Spacer(Modifier.height(8.dp))
-                    var leaguePicker by remember { mutableStateOf(false) }
-                    OutlinedButton(onClick={leaguePicker=true},modifier=Modifier.fillMaxWidth(),shape=RoundedCornerShape(14.dp)) {
-                        Text(leagues.firstOrNull { it.first==league }?.second ?: league,modifier=Modifier.weight(1f),color=white)
-                        Text("⌄",color=mint,fontSize=20.sp)
-                    }
-                    if(leaguePicker) AlertDialog(onDismissRequest={leaguePicker=false},title={Text("Lig seç",color=white)},text={
-                        Column(Modifier.heightIn(max=450.dp).verticalScroll(rememberScrollState())) {
-                            leagues.forEach { (code,name) ->
-                                Text(name,modifier=Modifier.fillMaxWidth().clickable { league=code;leaguePicker=false }.padding(13.dp),color=if(league==code) mint else white)
-                                HorizontalDivider(color=surface2)
-                            }
-                        }
-                    },confirmButton={TextButton(onClick={leaguePicker=false}){Text("Kapat")}},containerColor=surface)
-                    Spacer(Modifier.height(8.dp))
-                    Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(7.dp)) {
-                        listOf("Bugün","Yarın","7 gün","Tümü").forEachIndexed { index,label ->
-                            FilterChip(selected=dayFilter==index,onClick={dayFilter=index},label={Text(label)},colors=FilterChipDefaults.filterChipColors(selectedContainerColor=mint,selectedLabelColor=bg))
-                        }
-                    }
-                    Text(if(league=="TR1") "Türkiye 2026/27 • Genel fikstür" else "Veri kapsamı lige göre değişebilir",color=muted,fontSize=11.sp)
-                    Spacer(Modifier.height(10.dp))
-                    OutlinedTextField(value=search,onValueChange={search=it},label={Text("Takım ara")},singleLine=true,modifier=Modifier.fillMaxWidth())
-                    Spacer(Modifier.height(10.dp))
-                    Row(verticalAlignment=Alignment.CenterVertically) {
-                        Button(onClick={refresh++},enabled=!loading && base.isNotBlank()) { Icon(Icons.Filled.Refresh,contentDescription=null);Spacer(Modifier.width(6.dp));Text("Yenile") }
-                        Spacer(Modifier.width(10.dp))
-                        Text(if(loading) "Güncelleniyor…" else "Önbellek etkin",color=muted,fontSize=11.sp)
-                    }
-                    if(loading) { Spacer(Modifier.height(12.dp));LinearProgressIndicator(Modifier.fillMaxWidth(),color=mint) }
-                    if(base.isBlank()) MessageCard("Kurulum bekleniyor","APK'ya HTTPS backend adresi eklenmemiş.")
-                    if(error != null) MessageCard("Bağlantı hatası", "${error ?: ""}. İnternet bağlantını kontrol et ve Yenile'ye dokun.")
-                    result?.let { data ->
-                        Spacer(Modifier.height(12.dp))
-                        if(showSource) Text("● Kaynak: ${data.source}",color=mint,fontSize=12.sp)
-                        Text("Son veri alımı: ${local(data.fetched)}",color=muted,fontSize=11.sp)
-                        Spacer(Modifier.height(12.dp))
-                        val today=LocalDate.now()
-                        val matches=data.matches.filter { m ->
-                            val matchDay=try { Instant.parse(m.utc).atZone(ZoneId.systemDefault()).toLocalDate() } catch(_:Exception){null}
-                            val days=if(matchDay!=null) ChronoUnit.DAYS.between(today,matchDay) else -1L
-                            m.status != "FINISHED" && days>=0 &&
-                            (dayFilter==3 || (dayFilter==0 && days==0L) || (dayFilter==1 && days==1L) || (dayFilter==2 && days<7)) &&
-                            (m.home.contains(search,true) || m.away.contains(search,true)) &&
-                            (section!=1 || matchKey(m) in favorites)
-                        }
-                        if(matches.isEmpty()) MessageCard("Yaklaşan maç yok","Seçilen ligde veya arama filtresinde yaklaşan karşılaşma bulunamadı. Başka lig veya takım deneyin.") else Text("${matches.size} yaklaşan karşılaşma",color=white,fontWeight=FontWeight.Bold,fontSize=15.sp)
-                        LazyColumn(verticalArrangement=Arrangement.spacedBy(10.dp),contentPadding=PaddingValues(bottom=24.dp)) {
-                            items(matches,key={it.id}) { m ->
-                                Card(Modifier.fillMaxWidth().clickable { selected=m },shape=RoundedCornerShape(18.dp),colors=CardDefaults.cardColors(containerColor=surface)) {
-                                    Row(Modifier.fillMaxWidth().padding(if(compactCards) 10.dp else 15.dp),verticalAlignment=Alignment.CenterVertically) {
-                                        Column(Modifier.weight(1f)) {
-                                            Text(local(m.utc),color=mint,fontSize=12.sp)
-                                            Spacer(Modifier.height(if(compactCards) 3.dp else 9.dp))
-                                            Text("${m.home}  –  ${m.away}",color=white,fontWeight=FontWeight.Bold,fontSize=if(compactCards) 15.sp else 17.sp)
-                                            Text("TAHMİNLERİ İNCELE  ›",color=mint,fontSize=11.sp,fontWeight=FontWeight.Bold)
-                                        }
-                                        IconButton(onClick={toggleFavorite(m)}) {
-                                            Icon(if(matchKey(m) in favorites) Icons.Filled.Star else Icons.Filled.StarBorder,contentDescription="Favori",tint=if(matchKey(m) in favorites) Color(0xFFFFCB56) else muted)
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            } else {
-                val match=selected!!
-                var tab by remember(match.id) { mutableStateOf(0) }
-                Column(Modifier.fillMaxSize()) {
-                    TextButton(onClick={selected=null},modifier=Modifier.padding(start=10.dp)) { Text("← Maç listesine dön",color=mint) }
-                    LazyColumn(Modifier.fillMaxSize(),contentPadding=PaddingValues(start=16.dp,end=16.dp,bottom=32.dp),verticalArrangement=Arrangement.spacedBy(14.dp)) {
-                        item { MatchHero(match,league) }
-                        item { Panel {
-                            Text("ANALİZ DURUMU",color=mint,fontSize=12.sp,fontWeight=FontWeight.Bold)
-                            Text(if(analysisLoading) "Hesaplanıyor…" else if(estimate!=null) "Geçmiş maçlara dayalı model hazır" else "Veri bekleniyor",color=white,fontSize=13.sp)
-                        } }
-                        item {
-                            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-                                listOf("Özet","İstatistik","Goller","Korner","Kartlar","Penaltı","Kadrolar","H2H").forEachIndexed { i,label ->
-                                    FilterChip(selected=tab==i,onClick={tab=i},label={Text(label)},colors=FilterChipDefaults.filterChipColors(selectedContainerColor=surface2,selectedLabelColor=mint))
-                                }
-                            }
-                        }
-                        if(analysisLoading) item { Panel { Row(verticalAlignment=Alignment.CenterVertically) { CircularProgressIndicator(Modifier.size(22.dp));Spacer(Modifier.width(12.dp));Text("Geçmiş maçlar analiz ediliyor...",color=white) } } }
-                        else if(analysisError != null) item { MessageCard("Analiz alınamadı",analysisError ?: "") }
-                        else if(estimate == null) item { MessageCard("Yeterli veri yok","Bu maç için doğrulanabilir geçmiş sonuçlar yeterli değil. Tahmin yüzdeleri gösterilmiyor.") }
-                        else {
-                            val a=estimate!!
-                            when(tab) {
-                                0 -> {
-                                    item { Panel { Text("MAÇ SONUCU • 1X2",color=white,fontWeight=FontWeight.Bold,fontSize=17.sp);Spacer(Modifier.height(14.dp));Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) { ProbabilityTile("Ev sahibi",a.home,mint,Modifier.weight(1f));ProbabilityTile("Beraberlik",a.draw,muted,Modifier.weight(1f));ProbabilityTile("Deplasman",a.away,purple,Modifier.weight(1f)) } } }
-                                    item { ModelInsightPanel(research,match.home,match.away) }
-                                    item { ValuePanel(base,league,match.home,match.away,research?.optJSONObject("value")) }
-                                    item { Row(horizontalArrangement=Arrangement.spacedBy(10.dp)) { Panel(Modifier.weight(1f)) { Text("Çifte şans",color=white,fontWeight=FontWeight.Bold);Spacer(Modifier.height(10.dp));BarLine("1X",a.home+a.draw,mint);BarLine("X2",a.draw+a.away,muted);BarLine("12",a.home+a.away,purple) };Panel(Modifier.weight(1f)) { Text("Toplam gol (2.5)",color=white,fontWeight=FontWeight.Bold);Spacer(Modifier.height(10.dp));BarLine("Üst",a.over,mint);BarLine("Alt",a.under,muted) } } }
-                                    item { Panel { Text("Karşılıklı gol (KG)",color=white,fontWeight=FontWeight.Bold);Spacer(Modifier.height(12.dp));Row(horizontalArrangement=Arrangement.spacedBy(10.dp)) { ProbabilityTile("Var",a.btts,mint,Modifier.weight(1f));ProbabilityTile("Yok",1-a.btts,muted,Modifier.weight(1f)) } } }
-                                    item { Panel { Text("Analiz özeti",color=mint,fontWeight=FontWeight.Bold,fontSize=18.sp);Spacer(Modifier.height(8.dp));Text(if(a.method.contains("Dixon")) "Son 4 sezonun sonuçlarından, rakip gücü ve ev avantajı hesaba katılarak üretilen olasılıklar. Geçmiş sezonlarda geriye dönük test edildi (Analiz → Model karnesi)." else "Gerçek geçmiş maç sonuçlarından hesaplanan araştırma olasılıkları.",color=white);Spacer(Modifier.height(10.dp));Text("Ağırlıklı örnek: ${match.home}: ${a.homeSample} • ${match.away}: ${a.awaySample}",color=muted,fontSize=13.sp);Text("Model: ${a.method}",color=muted,fontSize=12.sp);Text("Kaynak: ${result?.source ?: "Bilinmiyor"}",color=muted,fontSize=12.sp);Text("Model sonuçları araştırma amaçlıdır. Kesin sonuç veya kazanç garantisi yoktur.",color=muted,fontSize=12.sp) } }
-                                }
-                                2 -> {
-                                    item { Panel { Text("Gelişmiş gol pazarları • Üst olasılıkları",color=mint,fontWeight=FontWeight.Bold,fontSize=18.sp);Spacer(Modifier.height(8.dp));if(expanded==null) Text("Pazar verisi yüklenemedi",color=muted) else expanded!!.goalLines.forEach { (label,p) -> BarLine(label,p,mint) } } }
-                                    item { Panel { Text("Takım gol olasılıkları",color=white,fontWeight=FontWeight.Bold);Spacer(Modifier.height(8.dp));expanded?.teamGoals?.forEach { (label,p) -> BarLine(label,p,purple) } } }
-                                    item { Panel { Text("En olası skorlar",color=white,fontWeight=FontWeight.Bold);Spacer(Modifier.height(8.dp));expanded?.scores?.forEach { (label,p) -> BarLine(label,p,mint) } } }
-                                }
-                                3,4,5 -> item {
-                                    val event=expanded?.eventMarkets
-                                    val names=if(tab==3) listOf("corners" to "Toplam korner") else if(tab==4) listOf("yellow_cards" to "Sarı kart", "red_cards" to "Kırmızı kart") else listOf("penalties" to "Penaltı")
-                                    Panel {
-                                        Text(if(tab==3) "KORNER ANALİZİ" else if(tab==4) "KART ANALİZİ" else "PENALTI ANALİZİ",color=mint,fontWeight=FontWeight.Bold,fontSize=18.sp)
-                                        Spacer(Modifier.height(12.dp))
-                                        names.forEach { (key,label) ->
-                                            Text(label,color=white,fontWeight=FontWeight.SemiBold)
-                                            val market=event?.optJSONObject(key)
-                                            if(market?.optString("status")=="estimated") {
-                                                Text("Geçmiş ortalama: ${market.optDouble("average")} • Örnek: ${market.optInt("sample")}",color=muted,fontSize=12.sp)
-                                                val over=market.optJSONObject("over")
-                                                over?.keys()?.asSequence()?.toList()?.sortedBy { it.toDoubleOrNull() ?: 99.0 }?.forEach { line ->
-                                                    BarLine("$line Üst",over.optDouble(line),mint)
-                                                }
-                                            } else {
-                                                Text("Yeterli doğrulanmış olay verisi yok. Tahmin üretilmedi.",color=muted,fontSize=13.sp)
-                                            }
-                                            Spacer(Modifier.height(12.dp))
-                                        }
-                                        Text(event?.optString("source") ?: "Veri kaynağı bulunamadı",color=muted,fontSize=11.sp)
-                                        Text("Tahminler geçmiş olay ortalamalarından elde edilen deneysel tahminlerdir; garanti değildir.",color=muted,fontSize=11.sp)
-                                    }
-                                }
-                                1 -> item { Panel { Text("Beklenen gol ortalaması (model)",color=white,fontWeight=FontWeight.Bold);Spacer(Modifier.height(10.dp));Text("${match.home}: ${a.homeGoals?.let { String.format(Locale.US,"%.2f",it) } ?: "Veri yok"}",color=mint);Text("${match.away}: ${a.awayGoals?.let { String.format(Locale.US,"%.2f",it) } ?: "Veri yok"}",color=purple);Spacer(Modifier.height(8.dp));Text("Takım hücum/savunma güçlerinden hesaplanan beklenen gol sayılarıdır (şut bazlı xG değildir).",color=muted,fontSize=12.sp) } }
-                                else -> item { MessageCard(if(tab==6) "Kadro bilgisi mevcut değil" else "İkili rekabet verisi mevcut değil","Bu bölüm için doğrulanmış veri kaynağı henüz bağlı değil. Bilgi uydurulmuyor.") }
-                            }
-                        }
-                    }
-                }
-            }
-            if(selected==null) {
-                NavigationBar(containerColor=surface,tonalElevation=0.dp) {
-                    listOf("Maçlar","Favoriler","Ligler","Analiz","Ayarlar").forEachIndexed { i,label ->
-                        val ic=when(i){0->Icons.Filled.SportsSoccer;1->Icons.Filled.Star;2->Icons.Filled.Public;3->Icons.Filled.BarChart;else->Icons.Filled.Settings}
-                        NavigationBarItem(selected=section==i,onClick={section=i;if(i==1) dayFilter=3},icon={Icon(ic,contentDescription=label)},label={Text(label,fontSize=10.sp)},colors=NavigationBarItemDefaults.colors(selectedIconColor=bg,selectedTextColor=mint,indicatorColor=mint,unselectedIconColor=muted,unselectedTextColor=muted))
-                    }
-                }
-            }
-        }
-    }
-}
-@Composable private fun MatchHero(m:Match,league:String) {
-    Panel {
-        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween,verticalAlignment=Alignment.CenterVertically) {
-            Text(if(league=="TR1") "🇹🇷 TÜRKİYE SÜPER LİG 2026/27" else if(league=="BL1") "BUNDESLIGA" else if(league=="BL2") "2. BUNDESLIGA" else leagues.firstOrNull { it.first==league }?.second ?: league,color=mint,fontSize=12.sp,fontWeight=FontWeight.Bold)
-            Text(local(m.utc),color=muted,fontSize=12.sp)
-        }
-        Spacer(Modifier.height(18.dp))
-        Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.SpaceBetween) {
-            Team(m.home,Modifier.weight(1f))
-            Text("VS",color=muted,fontSize=21.sp,fontWeight=FontWeight.Black,modifier=Modifier.padding(horizontal=8.dp))
-            Team(m.away,Modifier.weight(1f))
-        }
-        Spacer(Modifier.height(16.dp))
-        Text("${if(m.status=="FINISHED") "TAMAMLANDI" else "YAKLAŞAN MAÇ"}   •   Veri sağlayıcı fikstürü",color=muted,fontSize=12.sp)
-    }
-}
-@Composable private fun Team(name:String,modifier:Modifier=Modifier) {
-    Column(modifier,horizontalAlignment=Alignment.CenterHorizontally) {
-        Box(Modifier.size(62.dp).clip(CircleShape).background(surface2).border(1.dp,mint.copy(alpha=.4f),CircleShape),contentAlignment=Alignment.Center) {
-            Text(name.split(" ").filter { it.isNotBlank() }.take(2).joinToString("") { it.take(1) }.uppercase(Locale.ROOT),color=white,fontWeight=FontWeight.Black,fontSize=20.sp)
-        }
-        Spacer(Modifier.height(9.dp))
-        Text(name,color=white,fontWeight=FontWeight.Bold,fontSize=15.sp,textAlign=TextAlign.Center,maxLines=3,overflow=TextOverflow.Ellipsis)
-    }
-}
-@Composable internal fun Panel(modifier:Modifier=Modifier,content:@Composable ColumnScope.()->Unit) {
-    Card(modifier.fillMaxWidth(),shape=RoundedCornerShape(18.dp),colors=CardDefaults.cardColors(containerColor=surface)) { Column(Modifier.padding(16.dp),content=content) }
-}
-@Composable internal fun ProbabilityTile(title:String,value:Double,color:Color,modifier:Modifier=Modifier) {
-    Column(modifier.clip(RoundedCornerShape(12.dp)).background(surface2).border(1.dp,color.copy(alpha=.5f),RoundedCornerShape(12.dp)).padding(10.dp),horizontalAlignment=Alignment.CenterHorizontally) {
-        Text(title,color=muted,fontSize=11.sp,maxLines=1)
-        Text(percentage(value),color=color,fontSize=20.sp,fontWeight=FontWeight.Bold)
-        Spacer(Modifier.height(7.dp))
-        LinearProgressIndicator(progress={value.toFloat().coerceIn(0f,1f)},modifier=Modifier.fillMaxWidth().height(5.dp).clip(CircleShape),color=color,trackColor=bg)
-    }
-}
-@Composable internal fun BarLine(title:String,value:Double,color:Color) {
-    Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(5.dp),modifier=Modifier.padding(vertical=6.dp)) {
-        Text(title,color=white,fontSize=12.sp,modifier=Modifier.width(85.dp),maxLines=1,overflow=TextOverflow.Ellipsis)
-        LinearProgressIndicator(progress={value.toFloat().coerceIn(0f,1f)},modifier=Modifier.weight(1f).height(7.dp).clip(CircleShape),color=color,trackColor=surface2)
-        Text(percentage(value),color=color,fontSize=11.sp,modifier=Modifier.width(43.dp),textAlign=TextAlign.End)
-    }
-}
-@Composable internal fun MessageCard(title:String,detail:String) { Panel { Text(title,color=mint,fontWeight=FontWeight.Bold);Spacer(Modifier.height(6.dp));Text(detail,color=white) } }
+    var selected by remember { mutableStateOf<Match?>(null) }
 
-@Composable private fun DashboardStat(title:String,value:String,modifier:Modifier=Modifier) {
-    Column(modifier.clip(RoundedCornerShape(12.dp)).background(surface).padding(horizontal=10.dp,vertical=9.dp)) {
-        Text(title,color=muted,fontSize=10.sp)
-        Text(value,color=mint,fontSize=13.sp,fontWeight=FontWeight.Bold,maxLines=1,overflow=TextOverflow.Ellipsis)
+    fun toggleFavorite(m: Match) {
+        val key = "$league:${m.id}"
+        favorites = if (key in favorites) favorites - key else favorites + key
+        prefs.edit().putStringSet("favorites", favorites).apply()
+    }
+
+    LaunchedEffect(league, refresh) {
+        selected = null; error = null
+        if (base.isBlank()) return@LaunchedEffect
+        loading = true
+        try {
+            fixtures = loadFixtures(base, league, refresh > 0)
+            networkOk = true
+        } catch (e: Exception) {
+            fixtures = null; error = friendlyError(e); networkOk = false
+        } finally { loading = false }
+        quick = loadQuickPredictions(base, league, refresh > 0)
+    }
+
+    BackHandler(enabled = selected != null) { selected = null }
+    BackHandler(enabled = selected == null && section != 0) { section = 0 }
+
+    Scaffold(
+        containerColor = bg,
+        bottomBar = {
+            if (selected == null) NavigationBar(containerColor = surface, tonalElevation = 0.dp) {
+                listOf("Maçlar" to Icons.Filled.SportsSoccer, "Favoriler" to Icons.Filled.Star, "Ligler" to Icons.Filled.EmojiEvents,
+                    "Analiz" to Icons.Filled.Insights, "Ayarlar" to Icons.Filled.Settings).forEachIndexed { i, (label, icon) ->
+                    NavigationBarItem(selected = section == i, onClick = { section = i }, icon = { Icon(icon, contentDescription = label) },
+                        label = { Text(label, fontSize = 11.sp) },
+                        colors = NavigationBarItemDefaults.colors(selectedIconColor = bg, selectedTextColor = mint, indicatorColor = mint,
+                            unselectedIconColor = muted, unselectedTextColor = muted))
+                }
+            }
+        }
+    ) { padding ->
+        Box(Modifier.fillMaxSize().padding(padding).statusBarsPadding()) {
+            val match = selected
+            if (match != null) {
+                MatchDetailScreen(base, league, match, onBack = { selected = null },
+                    isFavorite = "$league:${match.id}" in favorites, onFavorite = { toggleFavorite(match) })
+            } else when (section) {
+                0, 1 -> MatchesScreen(
+                    base = base, league = league, favoritesOnly = section == 1, fixtures = fixtures, quick = quick, loading = loading,
+                    error = error, dayFilter = if (section == 1) 3 else dayFilter, favorites = favorites, compact = compactCards,
+                    showSource = showSource,
+                    onDayFilter = { dayFilter = it }, onLeague = { league = it }, onRefresh = { refresh++ },
+                    onOpen = { selected = it }, onFavorite = { toggleFavorite(it) })
+                2 -> LeaguesScreen(league) { league = it; section = 0 }
+                3 -> AnalysisCenter(base, league, leagueInfo(league).let { "${it.flag} ${it.name}" }, Modifier.fillMaxSize())
+                else -> SettingsScreen(
+                    league = league, dayFilter = dayFilter, compact = compactCards, showSource = showSource, networkOk = networkOk,
+                    onDefaultLeague = { league = it; prefs.edit().putString("default_league", it).apply() },
+                    onDefaultDay = { dayFilter = it; prefs.edit().putInt("default_day", it).apply() },
+                    onCompact = { compactCards = it; prefs.edit().putBoolean("compact_cards", it).apply() },
+                    onShowSource = { showSource = it; prefs.edit().putBoolean("show_source", it).apply() },
+                    onClearCache = { synchronized(httpCacheLock) { httpCache.clear() }; refresh++ })
+            }
+        }
+    }
+}
+
+// ================================================================== header
+
+@Composable
+internal fun AppHeader(trailing: @Composable () -> Unit = {}) {
+    Row(Modifier.fillMaxWidth().padding(start = 18.dp, end = 8.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.size(34.dp).clip(RoundedCornerShape(10.dp)).background(mint.copy(alpha = .15f)), contentAlignment = Alignment.Center) {
+            Icon(Icons.Filled.SportsSoccer, contentDescription = null, tint = mint, modifier = Modifier.size(22.dp))
+        }
+        Spacer(Modifier.width(10.dp))
+        Column(Modifier.weight(1f)) {
+            Text("PALA AI SCORE", color = white, fontSize = 17.sp, fontWeight = FontWeight.Black, letterSpacing = .5.sp)
+            Text("Veriye dayalı futbol analizi", color = muted, fontSize = 11.sp)
+        }
+        trailing()
+    }
+}
+
+// ================================================================== league picker
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun LeagueSheet(current: String, onPick: (String) -> Unit, onDismiss: () -> Unit) {
+    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = surface) {
+        Text("Lig seç", style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp))
+        LazyColumn(Modifier.fillMaxWidth().heightIn(max = 520.dp), contentPadding = PaddingValues(bottom = 28.dp)) {
+            items(leagues) { l -> LeagueRow(l, l.code == current) { onPick(l.code) } }
+        }
+    }
+}
+
+@Composable
+private fun LeagueRow(l: LeagueInfo, selected: Boolean, onClick: () -> Unit) {
+    Row(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 20.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(l.flag, fontSize = 22.sp)
+        Spacer(Modifier.width(14.dp))
+        Column(Modifier.weight(1f)) {
+            Text(l.name, color = if (selected) mint else white, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+            Text(l.country, color = muted, fontSize = 12.sp)
+        }
+        if (l.code in engineLeagues) Pill("Gelişmiş model", mint)
+        if (selected) { Spacer(Modifier.width(8.dp)); Icon(Icons.Filled.CheckCircle, contentDescription = "Seçili", tint = mint) }
+    }
+}
+
+// ================================================================== matches
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun MatchesScreen(
+    base: String, league: String, favoritesOnly: Boolean, fixtures: Fixtures?, quick: List<JSONObject>, loading: Boolean,
+    error: String?, dayFilter: Int, favorites: Set<String>, compact: Boolean, showSource: Boolean,
+    onDayFilter: (Int) -> Unit, onLeague: (String) -> Unit, onRefresh: () -> Unit, onOpen: (Match) -> Unit, onFavorite: (Match) -> Unit,
+) {
+    var search by remember { mutableStateOf("") }
+    var searchOpen by remember { mutableStateOf(false) }
+    var sheet by remember { mutableStateOf(false) }
+    val info = leagueInfo(league)
+    val today = LocalDate.now()
+    val filtered = remember(fixtures, dayFilter, search, favorites, favoritesOnly, league) {
+        fixtures?.matches.orEmpty().filter { m ->
+            val day = matchDay(m.utc)
+            val days = if (day != null) ChronoUnit.DAYS.between(today, day) else -1L
+            m.status != "FINISHED" && days >= 0 &&
+                (dayFilter == 3 || (dayFilter == 0 && days == 0L) || (dayFilter == 1 && days == 1L) || (dayFilter == 2 && days < 7)) &&
+                (search.isBlank() || m.home.contains(search, true) || m.away.contains(search, true)) &&
+                (!favoritesOnly || "$league:${m.id}" in favorites)
+        }.sortedBy { it.utc }
+    }
+    val grouped = filtered.groupBy { matchDay(it.utc) }
+
+    if (sheet) LeagueSheet(league, onPick = { onLeague(it); sheet = false }, onDismiss = { sheet = false })
+
+    PullToRefreshBox(isRefreshing = loading && fixtures != null, onRefresh = onRefresh, modifier = Modifier.fillMaxSize()) {
+        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
+            item {
+                AppHeader {
+                    IconButton(onClick = { searchOpen = !searchOpen; if (!searchOpen) search = "" }) {
+                        Icon(if (searchOpen) Icons.Filled.Close else Icons.Filled.Search, contentDescription = "Ara", tint = muted)
+                    }
+                    IconButton(onClick = onRefresh, enabled = !loading) { Icon(Icons.Filled.Refresh, contentDescription = "Yenile", tint = muted) }
+                }
+            }
+            item {
+                Column(Modifier.padding(horizontal = 16.dp)) {
+                    Text(if (favoritesOnly) "Favoriler" else "Maçlar", style = MaterialTheme.typography.headlineMedium)
+                    Spacer(Modifier.height(10.dp))
+                    Surface(onClick = { sheet = true }, shape = RoundedCornerShape(14.dp), color = surface,
+                        border = androidx.compose.foundation.BorderStroke(1.dp, line), modifier = Modifier.fillMaxWidth()) {
+                        Row(Modifier.padding(horizontal = 14.dp, vertical = 11.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text(info.flag, fontSize = 20.sp)
+                            Spacer(Modifier.width(10.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(info.name, color = white, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+                                Text(if (league in engineLeagues) "${info.country} • Gelişmiş model + değer analizi" else "${info.country} • Temel analiz",
+                                    color = muted, fontSize = 11.sp)
+                            }
+                            Icon(Icons.Filled.UnfoldMore, contentDescription = "Lig değiştir", tint = mint)
+                        }
+                    }
+                    if (searchOpen) {
+                        Spacer(Modifier.height(10.dp))
+                        OutlinedTextField(value = search, onValueChange = { search = it }, placeholder = { Text("Takım ara") }, singleLine = true,
+                            leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null, tint = muted) },
+                            shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth())
+                    }
+                    if (!favoritesOnly) {
+                        Spacer(Modifier.height(10.dp))
+                        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            dayFilters.forEachIndexed { i, label ->
+                                FilterChip(selected = dayFilter == i, onClick = { onDayFilter(i) }, label = { Text(label) },
+                                    colors = FilterChipDefaults.filterChipColors(selectedContainerColor = mint, selectedLabelColor = bg, labelColor = white),
+                                    border = FilterChipDefaults.filterChipBorder(enabled = true, selected = dayFilter == i, borderColor = line))
+                            }
+                        }
+                    }
+                    if (showSource && fixtures != null) {
+                        Spacer(Modifier.height(6.dp))
+                        Text("Kaynak: ${fixtures.source} • ${local(fixtures.fetched)}", color = muted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    Spacer(Modifier.height(8.dp))
+                }
+            }
+            when {
+                base.isBlank() -> item { Box(Modifier.padding(16.dp)) { MessageCard("Kurulum bekleniyor", "APK'ya HTTPS sunucu adresi eklenmemiş.") } }
+                loading && fixtures == null -> items(4) { SkeletonCard() }
+                error != null -> item { EmptyState(Icons.Filled.CloudOff, "Maçlar yüklenemedi", error, "Tekrar dene", onRefresh) }
+                filtered.isEmpty() -> item {
+                    if (favoritesOnly) EmptyState(Icons.Filled.StarBorder, "Favori maç yok", "Maç kartlarındaki yıldıza dokunarak favorilere ekleyebilirsin.")
+                    else EmptyState(Icons.Filled.EventBusy, "Yaklaşan maç yok", "Bu tarih aralığında maç bulunamadı.",
+                        if (dayFilter != 3) "Tüm maçları göster" else null, if (dayFilter != 3) ({ onDayFilter(3) }) else null)
+                }
+                else -> grouped.forEach { (day, list) ->
+                    item(key = "h-$day") {
+                        Text(day?.let { dayLabel(it) } ?: "Tarih belirsiz", color = mint, fontWeight = FontWeight.Bold, fontSize = 13.sp,
+                            modifier = Modifier.padding(start = 18.dp, end = 18.dp, top = 12.dp, bottom = 6.dp))
+                    }
+                    items(list, key = { it.id }) { m ->
+                        MatchCard(m, findQuick(quick, m), "$league:${m.id}" in favorites, compact, onClick = { onOpen(m) }, onFavorite = { onFavorite(m) })
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SkeletonCard() {
+    Box(Modifier.padding(horizontal = 16.dp, vertical = 5.dp).fillMaxWidth().height(92.dp).clip(RoundedCornerShape(16.dp)).background(surface))
+}
+
+@Composable
+private fun MatchCard(m: Match, quick: JSONObject?, favorite: Boolean, compact: Boolean, onClick: () -> Unit, onFavorite: () -> Unit) {
+    val p = quick?.optJSONObject("probabilities")
+    val rec = quick?.optJSONObject("value")?.optJSONObject("recommendation")
+    Card(Modifier.padding(horizontal = 16.dp, vertical = 5.dp).fillMaxWidth().clickable(onClick = onClick), shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = surface),
+        border = androidx.compose.foundation.BorderStroke(1.dp, if (rec != null) mint else line.copy(alpha = .6f))) {
+        Column(Modifier.padding(horizontal = 14.dp, vertical = if (compact) 9.dp else 13.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.width(52.dp)) {
+                    Text(timeOnly(m.utc), color = white, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                    if (rec != null) Text("DEĞER", color = mint, fontSize = 9.sp, fontWeight = FontWeight.Black)
+                }
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(if (compact) 4.dp else 7.dp)) {
+                    TeamLine(m.home, compact)
+                    TeamLine(m.away, compact)
+                }
+                IconButton(onClick = onFavorite) {
+                    Icon(if (favorite) Icons.Filled.Star else Icons.Filled.StarBorder, contentDescription = "Favori", tint = if (favorite) gold else muted)
+                }
+            }
+            if (p != null && !compact) {
+                Spacer(Modifier.height(10.dp))
+                ProbBar(p.optDouble("home"), p.optDouble("draw"), p.optDouble("away"), height = 6.dp)
+                Spacer(Modifier.height(5.dp))
+                ProbLegend(p.optDouble("home"), p.optDouble("draw"), p.optDouble("away"))
+            }
+        }
+    }
+}
+
+@Composable
+private fun TeamLine(name: String, compact: Boolean) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        TeamBadge(name, if (compact) 22.dp else 26.dp)
+        Spacer(Modifier.width(10.dp))
+        Text(name, color = white, fontSize = if (compact) 14.sp else 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+// ================================================================== match detail
+
+@Composable
+private fun MatchDetailScreen(base: String, league: String, match: Match, onBack: () -> Unit, isFavorite: Boolean, onFavorite: () -> Unit) {
+    var research by remember(match.id) { mutableStateOf<JSONObject?>(null) }
+    var loading by remember(match.id) { mutableStateOf(false) }
+    var error by remember(match.id) { mutableStateOf<String?>(null) }
+    var retry by remember { mutableIntStateOf(0) }
+    var tab by remember(match.id) { mutableIntStateOf(0) }
+    val supported = league in researchLeagues || league.startsWith("TR:")
+    LaunchedEffect(match.id, league, retry) {
+        research = null; error = null
+        if (base.isBlank() || !supported) return@LaunchedEffect
+        loading = true
+        try { research = withContext(Dispatchers.IO) { request("${base.trimEnd('/')}/research/$league/${match.id}", retry > 0) } }
+        catch (e: Exception) { error = friendlyError(e) }
+        finally { loading = false }
+    }
+    val a = research?.let { parseAnalysis(it) }
+    val tabs = buildList {
+        add("Özet"); add("Değer"); add("Goller")
+        if (league == "TR1") add("Korner & Kart")
+        add("H2H")
+    }
+    val info = leagueInfo(league)
+
+    Column(Modifier.fillMaxSize()) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Geri", tint = white) }
+            Text("${info.flag} ${info.name}", color = white, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f), maxLines = 1)
+            IconButton(onClick = onFavorite) { Icon(if (isFavorite) Icons.Filled.Star else Icons.Filled.StarBorder, contentDescription = "Favori", tint = if (isFavorite) gold else muted) }
+        }
+        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 32.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            item { MatchHero(match, a) }
+            val r = research
+            when {
+                !supported -> item { MessageCard("Analiz yok", "Bu lig için tahmin modeli bulunmuyor. Fikstür bilgisi gösteriliyor.") }
+                loading -> item {
+                    Panel {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
+                            Spacer(Modifier.width(12.dp))
+                            Text("Geçmiş maçlar analiz ediliyor…", color = white)
+                        }
+                    }
+                }
+                error != null -> item { MessageCard("Analiz alınamadı", error ?: "", "Tekrar dene") { retry++ } }
+                a == null || r == null -> item { MessageCard("Yeterli veri yok", "Bu maç için yeterli geçmiş sonuç bulunamadı; olasılık gösterilmiyor.") }
+                else -> {
+                    item {
+                        ScrollableTabRow(selectedTabIndex = tab.coerceIn(0, tabs.lastIndex), containerColor = bg, contentColor = mint, edgePadding = 0.dp, divider = {}) {
+                            tabs.forEachIndexed { i, label ->
+                                Tab(selected = tab == i, onClick = { tab = i },
+                                    text = { Text(label, fontWeight = if (tab == i) FontWeight.Bold else FontWeight.Normal) },
+                                    selectedContentColor = mint, unselectedContentColor = muted)
+                            }
+                        }
+                    }
+                    when (tabs.getOrNull(tab)) {
+                        "Özet" -> {
+                            item { ModelInsightPanel(r, match.home, match.away) }
+                            item { MarketsSummary(a) }
+                            item { AnalysisNote(a, r) }
+                        }
+                        "Değer" -> item { ValuePanel(base, league, match.home, match.away, r.optJSONObject("value")) }
+                        "Goller" -> item { GoalMarkets(r) }
+                        "Korner & Kart" -> item { EventMarkets(r.optJSONObject("event_markets")) }
+                        "H2H" -> item { HeadToHead(r.optJSONObject("analysis")?.optJSONArray("h2h"), match.home) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MatchHero(m: Match, a: Analysis?) {
+    Panel {
+        Text(local(m.utc), color = muted, fontSize = 12.sp, modifier = Modifier.align(Alignment.CenterHorizontally))
+        Spacer(Modifier.height(14.dp))
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            HeroTeam(m.home, Modifier.weight(1f))
+            Text("VS", color = muted, fontSize = 16.sp, fontWeight = FontWeight.Black, modifier = Modifier.padding(horizontal = 6.dp))
+            HeroTeam(m.away, Modifier.weight(1f))
+        }
+        if (a != null) {
+            Spacer(Modifier.height(16.dp))
+            ProbBar(a.home, a.draw, a.away, height = 10.dp)
+            Spacer(Modifier.height(8.dp))
+            ProbLegend(a.home, a.draw, a.away, big = true)
+            Row(Modifier.fillMaxWidth()) {
+                Text("Ev sahibi", color = muted, fontSize = 11.sp, modifier = Modifier.weight(1f))
+                Text("Beraberlik", color = muted, fontSize = 11.sp, modifier = Modifier.weight(1f), textAlign = TextAlign.Center)
+                Text("Deplasman", color = muted, fontSize = 11.sp, modifier = Modifier.weight(1f), textAlign = TextAlign.End)
+            }
+        }
+    }
+}
+
+@Composable
+private fun HeroTeam(name: String, modifier: Modifier) {
+    Column(modifier, horizontalAlignment = Alignment.CenterHorizontally) {
+        TeamBadge(name, 56.dp)
+        Spacer(Modifier.height(8.dp))
+        Text(name, color = white, fontWeight = FontWeight.Bold, fontSize = 15.sp, textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+@Composable
+private fun MarketsSummary(a: Analysis) {
+    Panel {
+        SectionLabel("Popüler pazarlar")
+        Spacer(Modifier.height(10.dp))
+        Text("Çifte şans", color = white, fontWeight = FontWeight.SemiBold)
+        BarLine("1X", a.home + a.draw, mint); BarLine("X2", a.draw + a.away, purple); BarLine("12", a.home + a.away, gold)
+        Spacer(Modifier.height(8.dp))
+        Text("Toplam gol 2.5", color = white, fontWeight = FontWeight.SemiBold)
+        BarLine("Üst", a.over, mint); BarLine("Alt", a.under, muted)
+        Spacer(Modifier.height(8.dp))
+        Text("Karşılıklı gol", color = white, fontWeight = FontWeight.SemiBold)
+        BarLine("Var", a.btts, mint); BarLine("Yok", 1 - a.btts, muted)
+    }
+}
+
+@Composable
+private fun AnalysisNote(a: Analysis, r: JSONObject) {
+    Panel {
+        SectionLabel("Model hakkında")
+        Spacer(Modifier.height(8.dp))
+        val advanced = a.method.contains("Dixon")
+        Text(if (advanced) "Son 4 sezonun sonuçlarından; rakip gücü, ev sahibi avantajı ve form ağırlığı hesaba katılarak üretildi. Yöntem geçmiş sezonlarda test edildi (Analiz → Model karnesi)."
+             else "Bu sezonun geçmiş sonuçlarından hesaplanan temel olasılıklar.", color = white, fontSize = 13.sp)
+        Spacer(Modifier.height(8.dp))
+        Text("Kaynak: ${r.optString("source")}", color = muted, fontSize = 11.sp)
+        Text("Olasılıklar tahmindir, kesin sonuç veya kazanç garantisi değildir.", color = muted, fontSize = 11.sp)
+    }
+}
+
+@Composable
+private fun GoalMarkets(r: JSONObject) {
+    val mk = r.optJSONObject("markets")
+    if (mk == null) { MessageCard("Pazar verisi yok", "Gol pazarları hesaplanamadı."); return }
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        mk.optJSONObject("goal_lines")?.let { gl ->
+            Panel {
+                SectionLabel("Toplam gol • Üst olasılığı")
+                Spacer(Modifier.height(6.dp))
+                gl.keys().asSequence().toList().sortedBy { it.toDoubleOrNull() ?: 99.0 }.forEach { k ->
+                    BarLine("$k Üst", gl.optJSONObject(k)?.optDouble("over") ?: Double.NaN, mint)
+                }
+            }
+        }
+        mk.optJSONObject("team_goals")?.let { tg ->
+            val names = listOf("home_over_0_5" to "Ev 0.5 Üst", "home_over_1_5" to "Ev 1.5 Üst", "away_over_0_5" to "Dep 0.5 Üst", "away_over_1_5" to "Dep 1.5 Üst")
+            Panel {
+                SectionLabel("Takım golleri")
+                Spacer(Modifier.height(6.dp))
+                names.forEach { (k, l) -> if (tg.has(k)) BarLine(l, tg.optDouble(k), purple) }
+            }
+        }
+        mk.optJSONArray("correct_score_top5")?.let { cs ->
+            Panel {
+                SectionLabel("En olası skorlar")
+                Spacer(Modifier.height(6.dp))
+                for (i in 0 until cs.length()) cs.optJSONObject(i)?.let { BarLine(it.optString("score"), it.optDouble("probability"), gold) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun EventMarkets(event: JSONObject?) {
+    Panel {
+        SectionLabel("Korner ve kart")
+        Spacer(Modifier.height(8.dp))
+        listOf("corners" to "Toplam korner", "yellow_cards" to "Sarı kart", "red_cards" to "Kırmızı kart").forEach { (key, label) ->
+            Text(label, color = white, fontWeight = FontWeight.SemiBold)
+            val m = event?.optJSONObject(key)
+            if (m?.optString("status") == "estimated") {
+                Text("Ortalama ${m.optDouble("average")} • ${m.optInt("sample")} maç", color = muted, fontSize = 12.sp)
+                val over = m.optJSONObject("over")
+                over?.keys()?.asSequence()?.toList()?.sortedBy { it.toDoubleOrNull() ?: 99.0 }?.forEach { BarLine("$it Üst", over.optDouble(it), mint) }
+            } else Text("Yeterli veri yok.", color = muted, fontSize = 12.sp)
+            Spacer(Modifier.height(10.dp))
+        }
+        Text("Geçmiş maç ortalamalarından hesaplanan deneysel tahminlerdir.", color = muted, fontSize = 11.sp)
+    }
+}
+
+@Composable
+private fun HeadToHead(arr: org.json.JSONArray?, home: String) {
+    Panel {
+        SectionLabel("Son karşılaşmalar")
+        Spacer(Modifier.height(8.dp))
+        if (arr == null || arr.length() == 0) {
+            Text(if (arr == null) "Sunucu güncellendiğinde son karşılaşmalar burada görünecek." else "Son 4 sezonda bu iki takım karşılaşmamış.", color = muted, fontSize = 13.sp)
+            return@Panel
+        }
+        var w = 0; var d = 0; var l = 0
+        val rows = (0 until arr.length()).mapNotNull { arr.optJSONObject(it) }
+        rows.forEach { g ->
+            val homeIsTeam = sameTeam(g.optString("home"), home)
+            val gf = if (homeIsTeam) g.optInt("hg") else g.optInt("ag")
+            val ga = if (homeIsTeam) g.optInt("ag") else g.optInt("hg")
+            if (gf > ga) w++ else if (gf == ga) d++ else l++
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            CountTile("$home kazandı", "$w", mint, Modifier.weight(1f))
+            CountTile("Beraberlik", "$d", muted, Modifier.weight(1f))
+            CountTile("Rakip kazandı", "$l", purple, Modifier.weight(1f))
+        }
+        Spacer(Modifier.height(10.dp))
+        rows.forEach { g ->
+            Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(g.optString("date"), color = muted, fontSize = 11.sp, modifier = Modifier.width(78.dp))
+                Text(g.optString("home"), color = white, fontSize = 13.sp, modifier = Modifier.weight(1f), textAlign = TextAlign.End, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text("${g.optInt("hg")} - ${g.optInt("ag")}", color = gold, fontWeight = FontWeight.Bold, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 10.dp))
+                Text(g.optString("away"), color = white, fontSize = 13.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            HorizontalDivider(color = line.copy(alpha = .5f))
+        }
+    }
+}
+
+@Composable
+private fun CountTile(title: String, value: String, color: androidx.compose.ui.graphics.Color, modifier: Modifier) {
+    Column(modifier.clip(RoundedCornerShape(12.dp)).background(surface2).padding(10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        Text(value, color = color, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+        Text(title, color = muted, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+// ================================================================== leagues
+
+@Composable
+private fun LeaguesScreen(current: String, onPick: (String) -> Unit) {
+    val advanced = leagues.filter { it.code in engineLeagues }
+    val basic = leagues.filter { it.code !in engineLeagues }
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
+        item { AppHeader() }
+        item { Text("Ligler", style = MaterialTheme.typography.headlineMedium, modifier = Modifier.padding(horizontal = 16.dp)) }
+        item { Text("Bir lige dokun, maçları açılsın.", color = muted, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) }
+        item { SectionLabel("Gelişmiş model • değer analizi", Modifier.padding(start = 16.dp, top = 16.dp, bottom = 6.dp)) }
+        item { Panel(Modifier.padding(horizontal = 16.dp)) { advanced.forEach { l -> LeagueRow(l, l.code == current) { onPick(l.code) } } } }
+        item { SectionLabel("Temel analiz", Modifier.padding(start = 16.dp, top = 18.dp, bottom = 6.dp)) }
+        item { Panel(Modifier.padding(horizontal = 16.dp)) { basic.forEach { l -> LeagueRow(l, l.code == current) { onPick(l.code) } } } }
+    }
+}
+
+// ================================================================== settings
+
+@Composable
+private fun SettingsScreen(
+    league: String, dayFilter: Int, compact: Boolean, showSource: Boolean, networkOk: Boolean?,
+    onDefaultLeague: (String) -> Unit, onDefaultDay: (Int) -> Unit, onCompact: (Boolean) -> Unit,
+    onShowSource: (Boolean) -> Unit, onClearCache: () -> Unit,
+) {
+    var sheet by remember { mutableStateOf(false) }
+    if (sheet) LeagueSheet(league, onPick = { onDefaultLeague(it); sheet = false }, onDismiss = { sheet = false })
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+        AppHeader()
+        Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text("Ayarlar", style = MaterialTheme.typography.headlineMedium)
+            Panel {
+                SectionLabel("Bağlantı")
+                Spacer(Modifier.height(8.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(if (networkOk == false) Icons.Filled.CloudOff else Icons.Filled.CloudDone, contentDescription = null,
+                        tint = when (networkOk) { true -> mint; false -> danger; else -> muted })
+                    Spacer(Modifier.width(10.dp))
+                    Column {
+                        Text(when (networkOk) { true -> "Sunucuya bağlı"; false -> "Bağlantı sorunu"; else -> "Bekleniyor" }, color = white)
+                        Text("Güvenli bağlantı (HTTPS)", color = muted, fontSize = 11.sp)
+                    }
+                }
+            }
+            Panel {
+                SectionLabel("Tercihler")
+                Row(Modifier.fillMaxWidth().clickable { sheet = true }.padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Varsayılan lig", color = white)
+                        Text(leagueInfo(league).let { "${it.flag} ${it.name}" }, color = muted, fontSize = 12.sp)
+                    }
+                    Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null, tint = muted)
+                }
+                HorizontalDivider(color = line.copy(alpha = .5f))
+                Text("Varsayılan tarih aralığı", color = white, modifier = Modifier.padding(top = 10.dp, bottom = 6.dp))
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    dayFilters.forEachIndexed { i, l ->
+                        FilterChip(selected = dayFilter == i, onClick = { onDefaultDay(i) }, label = { Text(l) },
+                            colors = FilterChipDefaults.filterChipColors(selectedContainerColor = mint, selectedLabelColor = bg, labelColor = white))
+                    }
+                }
+            }
+            Panel {
+                SectionLabel("Görünüm")
+                SettingSwitch("Kompakt maç kartları", "Daha fazla maç; olasılık çubuğu gizlenir", compact, onCompact)
+                HorizontalDivider(color = line.copy(alpha = .5f))
+                SettingSwitch("Veri kaynağını göster", "Fikstürün geldiği kaynak ve saat", showSource, onShowSource)
+            }
+            Panel {
+                SectionLabel("Veri")
+                Text("Fikstürler 3 dakika, analizler 10 dakika önbellekte tutulur. Listeyi aşağı çekerek de yenileyebilirsin.",
+                    color = muted, fontSize = 12.sp, modifier = Modifier.padding(vertical = 8.dp))
+                OutlinedButton(onClick = onClearCache, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) { Text("Önbelleği temizle ve yenile", color = mint) }
+            }
+            Panel {
+                SectionLabel("Sorumlu oyun")
+                Spacer(Modifier.height(8.dp))
+                Text("Model olasılık üretir, sonuç garanti etmez. Bahis şirketlerinin oranları da güçlü modellere dayanır; uzun vadede kazanmak zordur. Öneriler yalnızca geçmiş testte işe yaradığı kanıtlanan liglerde gösterilir. Kaybetmeyi göze alamayacağın parayla oynama.",
+                    color = white, fontSize = 13.sp)
+            }
+            Text("PALA AI SCORE ${BuildConfig.VERSION_NAME}", color = muted, fontSize = 12.sp,
+                modifier = Modifier.align(Alignment.CenterHorizontally).padding(vertical = 12.dp))
+        }
+    }
+}
+
+@Composable
+private fun SettingSwitch(title: String, subtitle: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+    Row(Modifier.fillMaxWidth().padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) { Text(title, color = white); Text(subtitle, color = muted, fontSize = 12.sp) }
+        Switch(checked = checked, onCheckedChange = onChange,
+            colors = SwitchDefaults.colors(checkedThumbColor = bg, checkedTrackColor = mint, uncheckedTrackColor = surface2, uncheckedBorderColor = line))
     }
 }

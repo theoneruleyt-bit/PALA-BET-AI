@@ -48,3 +48,26 @@ Log-loss düşük = olasılıklar daha doğru. Bahis için önemli olan isabet d
 - APK bu ortamda derlendi (Gradle 8.9, AGP 8.7.3). Emülatörde/cihazda henüz denenmedi.
 - Yeni ekranlar yeni sunucu sürümünü gerektirir. Sunucu güncellenmeden eski verilerle çalışır,
   değer analizi ve Analiz merkezi boş kalır.
+
+## 3.2.0 — Öneri kilidi, piyasa harmanlaması, yeni arayüz
+- **Öneriler kilitli:** bir ligde "değerli seçim" önerisi yalnızca, üretim ayarlarıyla yapılan geriye dönük
+  testte getiri ve kapanış oranı farkı (CLV) pozitifse açılır. Doğrulama ilk kullanımda arka planda çalışır.
+- Ayar taraması (2025/26 + 2026/27, gerçek ortalama oranlar; model ağırlığı 1.0/0.5/0.3 × şut karışımı 0/0.5):
+
+| Lig | En iyi log-loss (bizim) | Piyasa | Değer bahisleri |
+|---|---|---|---|
+| Süper Lig | 0.960 | 0.954 | tüm ayarlarda zarar (%−21 … %−100) |
+| Premier League | 1.017 | 1.018 | tüm ayarlarda zarar (%−2 … %−27), CLV hafif pozitif |
+| Bundesliga | 0.966 | 0.962 | tüm ayarlarda zarar (%−17 … %−41) |
+
+  Sonuç: bu veriyle (sonuç, şut, oran) piyasa yenilemedi; öneriler kapalı kalıyor.
+- Seçilen üretim ayarı: şut karışımı 0.5 (olasılıkları biraz iyileştiriyor), piyasa harmanlaması 0.3.
+- Kapanış oranı farkı artık ortalama oranlar ile ortalama kapanış oranları arasında ölçülüyor.
+- H2H: son 6 karşılaşma. Yaklaşan maçlar fikstür kaynağından alınıp oranlar isimle eşleniyor.
+
+## Android 3.1.0
+- Yeni tema ve ince başlık; lig seçimi alt sayfadan; gün başlıklı maç listesi; takım rozetleri;
+  kartlarda 1-X-2 olasılık çubuğu; aşağı çekerek yenileme; yükleme iskeleti.
+- Maç detayı: özet kartı, Özet / Değer / Goller / Korner & Kart / H2H sekmeleri; boş sekmeler kaldırıldı.
+- Gerçek Ligler ekranı, gruplu Ayarlar, anlaşılır Türkçe hata mesajları, 60 sn okuma süresi.
+- Ücretli anahtar isteyen Serie A ve Ligue 1 listeden çıkarıldı. Kullanılmayan açık tema ayarı kaldırıldı.
