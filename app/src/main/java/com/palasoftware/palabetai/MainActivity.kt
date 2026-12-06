@@ -43,13 +43,13 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
-private val bg = Color(0xFF07111E)
-private val surface = Color(0xFF142738)
-private val surface2 = Color(0xFF20394D)
-private val mint = Color(0xFF34D6A1)
-private val purple = Color(0xFFB375F5)
-private val muted = Color(0xFFA9BBC7)
-private val white = Color(0xFFF5F8FC)
+internal val bg = Color(0xFF07111E)
+internal val surface = Color(0xFF142738)
+internal val surface2 = Color(0xFF20394D)
+internal val mint = Color(0xFF34D6A1)
+internal val purple = Color(0xFFB375F5)
+internal val muted = Color(0xFFA9BBC7)
+internal val white = Color(0xFFF5F8FC)
 private val leagues = listOf("TR1" to "🇹🇷 Süper Lig 2026/27", "BL1" to "Bundesliga", "BL2" to "2. Bundesliga", "BL3" to "3. Liga", "UCL" to "Şampiyonlar Ligi", "UEL" to "Avrupa Ligi", "DFB" to "Almanya Kupası", "PLFREE" to "Premier League (topluluk)", "LALIGA" to "La Liga (topluluk)", "WBL" to "Kadınlar Bundesliga", "NLA" to "Uluslar Ligi A", "RLN" to "Regionalliga Nord", "RLNO" to "Regionalliga Nordost", "PL" to "Premier League*", "PD" to "La Liga*", "SA" to "Serie A*", "FL1" to "Ligue 1*")
 private data class Match(val id:String,val home:String,val away:String,val utc:String,val status:String)
 private data class Fixtures(val matches:List<Match>,val source:String,val fetched:String)
@@ -81,11 +81,11 @@ private fun extendedMarkets(response:JSONObject):ExtendedMarkets? {
     return ExtendedMarkets(lines,scores,team,response.optJSONObject("event_markets"))
 }
 private data class Analysis(val home:Double,val draw:Double,val away:Double,val btts:Double,val over:Double,val under:Double,val homeSample:Int,val awaySample:Int,val homeGoals:Double?,val awayGoals:Double?,val method:String)
-private fun local(value:String):String = try { DateTimeFormatter.ofPattern("dd.MM.yyyy • HH:mm").withZone(ZoneId.systemDefault()).format(Instant.parse(value)) } catch (_:Exception) { value }
-private fun percentage(n:Double):String = String.format(Locale.US,"%.1f%%",n*100)
-private val httpCache = mutableMapOf<String,Pair<Long,String>>()
-private val httpCacheLock = Any()
-private fun request(url:String, forceRefresh:Boolean=false):JSONObject {
+internal fun local(value:String):String = try { DateTimeFormatter.ofPattern("dd.MM.yyyy • HH:mm").withZone(ZoneId.systemDefault()).format(Instant.parse(value)) } catch (_:Exception) { value }
+internal fun percentage(n:Double):String = String.format(Locale.US,"%.1f%%",n*100)
+internal val httpCache = mutableMapOf<String,Pair<Long,String>>()
+internal val httpCacheLock = Any()
+internal fun request(url:String, forceRefresh:Boolean=false):JSONObject {
     val now=System.currentTimeMillis()
     if(!forceRefresh) synchronized(httpCacheLock) {
         val cached=httpCache[url]
@@ -94,7 +94,7 @@ private fun request(url:String, forceRefresh:Boolean=false):JSONObject {
     }
     val conn = URL(url).openConnection() as HttpURLConnection
     conn.connectTimeout = 15000
-    conn.readTimeout = 25000
+    conn.readTimeout = if(url.contains("/v3/backtest") || url.contains("/validation")) 120000 else 45000
     try {
         if(conn.responseCode != 200) throw IllegalStateException("HTTP ${conn.responseCode}")
         val body=conn.inputStream.bufferedReader().use { it.readText() }
@@ -159,6 +159,7 @@ class MainActivity:ComponentActivity() {
     var estimate by remember { mutableStateOf<Analysis?>(null) }
     var analysisLoading by remember { mutableStateOf(false) }
     var analysisError by remember { mutableStateOf<String?>(null) }
+    var research by remember { mutableStateOf<JSONObject?>(null) }
     LaunchedEffect(league,refresh) {
         selected=null;result=null;error=null
         if(base.isBlank()) return@LaunchedEffect
@@ -168,12 +169,13 @@ class MainActivity:ComponentActivity() {
         finally { loading=false }
     }
     LaunchedEffect(selected?.id,league) {
-        estimate=null;expanded=null;analysisError=null
+        estimate=null;expanded=null;analysisError=null;research=null
         val m=selected ?: return@LaunchedEffect
         if(base.isBlank() || (league !in listOf("BL1","BL2","BL3","UCL","UEL","DFB","PLFREE","LALIGA","WBL","NLA","RLN","RLNO","TR1") && !league.startsWith("TR:"))) return@LaunchedEffect
         analysisLoading=true
         try {
             val response=withContext(Dispatchers.IO) { request("${base.trimEnd('/')}/research/$league/${m.id}") }
+            research=response
             estimate=analysis(response)
             expanded=extendedMarkets(response)
         } catch(e:Exception) { analysisError=e.message ?: "Analiz alınamadı" } finally { analysisLoading=false }
@@ -215,17 +217,19 @@ class MainActivity:ComponentActivity() {
                         }
                     }
                     Panel { Text("Veri güncelliği",color=mint,fontWeight=FontWeight.Bold);Text("Fikstürler 3 dakika, analizler 10 dakika bellekte saklanır. Yenile düğmesi fikstürü tekrar indirir.",color=white,fontSize=13.sp) }
-                    Panel { Text("Tahminlerin sınırları",color=mint,fontWeight=FontWeight.Bold);Text("Gol modeli geçmiş sonuçları kullanır; korner ve kart pazarları yalnızca olay verisi bulunduğunda hesaplanır. Penaltı ve eksik pazarlar için tahmin uydurulmaz. Kazanç garantisi yoktur.",color=white,fontSize=13.sp) }
+                    Panel { Text("Tahminlerin sınırları",color=mint,fontWeight=FontWeight.Bold);Text("Gol modeli (Dixon-Coles) son 4 sezonun sonuçlarını, rakip gücünü ve ev avantajını kullanır. Sakatlık ve kadro bilgisi henüz modele dahil değil. Bahis oranları da güçlü modellere dayanır; yalnızca model ile oran arasında belirgin fark olduğunda oynamak mantıklıdır. Kazanç garantisi yoktur.",color=white,fontSize=13.sp) }
                     OutlinedButton(onClick={synchronized(httpCacheLock){httpCache.clear()};refresh++},modifier=Modifier.fillMaxWidth()) { Text("Önbelleği temizle ve yeniden yükle",color=mint) }
                     Text("PALA AI SCORE • ${BuildConfig.VERSION_NAME}",color=muted,fontSize=12.sp)
                 }
+            } else if(selected == null && section==3) {
+                AnalysisCenter(base,league,leagues.firstOrNull{it.first==league}?.second ?: league,Modifier.weight(1f))
             } else if(selected == null) {
                 Column(Modifier.weight(1f).padding(horizontal=18.dp)) {
                     Text(when(section){1->"Favori maçlar";2->"Ligler";3->"Analiz merkezi";else->"Maç merkezi"},fontSize=25.sp,color=white,fontWeight=FontWeight.Bold)
                     Text("Güncel fikstür  •  Veriye dayalı olasılıklar",color=muted,fontSize=12.sp)
                     Spacer(Modifier.height(10.dp))
                     Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-                        DashboardStat("Lig",leagues.firstOrNull{it.first==league}?.second?.substringBefore(" ") ?: "TR",Modifier.weight(1f))
+                        DashboardStat("Lig",(leagues.firstOrNull{it.first==league}?.second ?: league).dropWhile{ !it.isLetterOrDigit() }.substringBefore(" 20").removeSuffix("*"),Modifier.weight(1f))
                         DashboardStat("Maç",result?.matches?.count{it.status!="FINISHED"}?.toString() ?: "—",Modifier.weight(1f))
                         DashboardStat("Durum",if(loading) "Yükleniyor" else if(error!=null) "Hata" else "Hazır",Modifier.weight(1f))
                     }
@@ -323,9 +327,11 @@ class MainActivity:ComponentActivity() {
                             when(tab) {
                                 0 -> {
                                     item { Panel { Text("MAÇ SONUCU • 1X2",color=white,fontWeight=FontWeight.Bold,fontSize=17.sp);Spacer(Modifier.height(14.dp));Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) { ProbabilityTile("Ev sahibi",a.home,mint,Modifier.weight(1f));ProbabilityTile("Beraberlik",a.draw,muted,Modifier.weight(1f));ProbabilityTile("Deplasman",a.away,purple,Modifier.weight(1f)) } } }
+                                    item { ModelInsightPanel(research,match.home,match.away) }
+                                    item { ValuePanel(base,league,match.home,match.away,research?.optJSONObject("value")) }
                                     item { Row(horizontalArrangement=Arrangement.spacedBy(10.dp)) { Panel(Modifier.weight(1f)) { Text("Çifte şans",color=white,fontWeight=FontWeight.Bold);Spacer(Modifier.height(10.dp));BarLine("1X",a.home+a.draw,mint);BarLine("X2",a.draw+a.away,muted);BarLine("12",a.home+a.away,purple) };Panel(Modifier.weight(1f)) { Text("Toplam gol (2.5)",color=white,fontWeight=FontWeight.Bold);Spacer(Modifier.height(10.dp));BarLine("Üst",a.over,mint);BarLine("Alt",a.under,muted) } } }
                                     item { Panel { Text("Karşılıklı gol (KG)",color=white,fontWeight=FontWeight.Bold);Spacer(Modifier.height(12.dp));Row(horizontalArrangement=Arrangement.spacedBy(10.dp)) { ProbabilityTile("Var",a.btts,mint,Modifier.weight(1f));ProbabilityTile("Yok",1-a.btts,muted,Modifier.weight(1f)) } } }
-                                    item { Panel { Text("Analiz özeti",color=mint,fontWeight=FontWeight.Bold,fontSize=18.sp);Spacer(Modifier.height(8.dp));Text("Gerçek geçmiş maç sonuçlarından hesaplanan araştırma olasılıkları. xG veya doğrulanmış Elo modeli değildir.",color=white);Spacer(Modifier.height(10.dp));Text("Örnek sayısı: ${match.home}: ${a.homeSample} • ${match.away}: ${a.awaySample}",color=muted,fontSize=13.sp);Text("Model: ${a.method}",color=muted,fontSize=12.sp);Text("Kaynak: ${result?.source ?: "Bilinmiyor"}",color=muted,fontSize=12.sp);Text("Model sonuçları araştırma amaçlıdır. Kesin sonuç veya kazanç garantisi yoktur.",color=muted,fontSize=12.sp) } }
+                                    item { Panel { Text("Analiz özeti",color=mint,fontWeight=FontWeight.Bold,fontSize=18.sp);Spacer(Modifier.height(8.dp));Text(if(a.method.contains("Dixon")) "Son 4 sezonun sonuçlarından, rakip gücü ve ev avantajı hesaba katılarak üretilen olasılıklar. Geçmiş sezonlarda geriye dönük test edildi (Analiz → Model karnesi)." else "Gerçek geçmiş maç sonuçlarından hesaplanan araştırma olasılıkları.",color=white);Spacer(Modifier.height(10.dp));Text("Ağırlıklı örnek: ${match.home}: ${a.homeSample} • ${match.away}: ${a.awaySample}",color=muted,fontSize=13.sp);Text("Model: ${a.method}",color=muted,fontSize=12.sp);Text("Kaynak: ${result?.source ?: "Bilinmiyor"}",color=muted,fontSize=12.sp);Text("Model sonuçları araştırma amaçlıdır. Kesin sonuç veya kazanç garantisi yoktur.",color=muted,fontSize=12.sp) } }
                                 }
                                 2 -> {
                                     item { Panel { Text("Gelişmiş gol pazarları • Üst olasılıkları",color=mint,fontWeight=FontWeight.Bold,fontSize=18.sp);Spacer(Modifier.height(8.dp));if(expanded==null) Text("Pazar verisi yüklenemedi",color=muted) else expanded!!.goalLines.forEach { (label,p) -> BarLine(label,p,mint) } } }
@@ -356,7 +362,7 @@ class MainActivity:ComponentActivity() {
                                         Text("Tahminler geçmiş olay ortalamalarından elde edilen deneysel tahminlerdir; garanti değildir.",color=muted,fontSize=11.sp)
                                     }
                                 }
-                                1 -> item { Panel { Text("Beklenen gol ortalaması (model)",color=white,fontWeight=FontWeight.Bold);Spacer(Modifier.height(10.dp));Text("${match.home}: ${a.homeGoals?.let { String.format(Locale.US,"%.2f",it) } ?: "Veri yok"}",color=mint);Text("${match.away}: ${a.awayGoals?.let { String.format(Locale.US,"%.2f",it) } ?: "Veri yok"}",color=purple);Spacer(Modifier.height(8.dp));Text("Bu değerler geçmiş skorlarla hesaplanan Poisson parametreleridir, xG değildir.",color=muted,fontSize=12.sp) } }
+                                1 -> item { Panel { Text("Beklenen gol ortalaması (model)",color=white,fontWeight=FontWeight.Bold);Spacer(Modifier.height(10.dp));Text("${match.home}: ${a.homeGoals?.let { String.format(Locale.US,"%.2f",it) } ?: "Veri yok"}",color=mint);Text("${match.away}: ${a.awayGoals?.let { String.format(Locale.US,"%.2f",it) } ?: "Veri yok"}",color=purple);Spacer(Modifier.height(8.dp));Text("Takım hücum/savunma güçlerinden hesaplanan beklenen gol sayılarıdır (şut bazlı xG değildir).",color=muted,fontSize=12.sp) } }
                                 else -> item { MessageCard(if(tab==6) "Kadro bilgisi mevcut değil" else "İkili rekabet verisi mevcut değil","Bu bölüm için doğrulanmış veri kaynağı henüz bağlı değil. Bilgi uydurulmuyor.") }
                             }
                         }
@@ -399,10 +405,10 @@ class MainActivity:ComponentActivity() {
         Text(name,color=white,fontWeight=FontWeight.Bold,fontSize=15.sp,textAlign=TextAlign.Center,maxLines=3,overflow=TextOverflow.Ellipsis)
     }
 }
-@Composable private fun Panel(modifier:Modifier=Modifier,content:@Composable ColumnScope.()->Unit) {
+@Composable internal fun Panel(modifier:Modifier=Modifier,content:@Composable ColumnScope.()->Unit) {
     Card(modifier.fillMaxWidth(),shape=RoundedCornerShape(18.dp),colors=CardDefaults.cardColors(containerColor=surface)) { Column(Modifier.padding(16.dp),content=content) }
 }
-@Composable private fun ProbabilityTile(title:String,value:Double,color:Color,modifier:Modifier=Modifier) {
+@Composable internal fun ProbabilityTile(title:String,value:Double,color:Color,modifier:Modifier=Modifier) {
     Column(modifier.clip(RoundedCornerShape(12.dp)).background(surface2).border(1.dp,color.copy(alpha=.5f),RoundedCornerShape(12.dp)).padding(10.dp),horizontalAlignment=Alignment.CenterHorizontally) {
         Text(title,color=muted,fontSize=11.sp,maxLines=1)
         Text(percentage(value),color=color,fontSize=20.sp,fontWeight=FontWeight.Bold)
@@ -410,14 +416,14 @@ class MainActivity:ComponentActivity() {
         LinearProgressIndicator(progress={value.toFloat().coerceIn(0f,1f)},modifier=Modifier.fillMaxWidth().height(5.dp).clip(CircleShape),color=color,trackColor=bg)
     }
 }
-@Composable private fun BarLine(title:String,value:Double,color:Color) {
+@Composable internal fun BarLine(title:String,value:Double,color:Color) {
     Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(5.dp),modifier=Modifier.padding(vertical=6.dp)) {
         Text(title,color=white,fontSize=12.sp,modifier=Modifier.width(85.dp),maxLines=1,overflow=TextOverflow.Ellipsis)
         LinearProgressIndicator(progress={value.toFloat().coerceIn(0f,1f)},modifier=Modifier.weight(1f).height(7.dp).clip(CircleShape),color=color,trackColor=surface2)
         Text(percentage(value),color=color,fontSize=11.sp,modifier=Modifier.width(43.dp),textAlign=TextAlign.End)
     }
 }
-@Composable private fun MessageCard(title:String,detail:String) { Panel { Text(title,color=mint,fontWeight=FontWeight.Bold);Spacer(Modifier.height(6.dp));Text(detail,color=white) } }
+@Composable internal fun MessageCard(title:String,detail:String) { Panel { Text(title,color=mint,fontWeight=FontWeight.Bold);Spacer(Modifier.height(6.dp));Text(detail,color=white) } }
 
 @Composable private fun DashboardStat(title:String,value:String,modifier:Modifier=Modifier) {
     Column(modifier.clip(RoundedCornerShape(12.dp)).background(surface).padding(horizontal=10.dp,vertical=9.dp)) {

@@ -1,4 +1,4 @@
-# PALA BET AI V0.4
+# PALA AI SCORE V3.0
 
 Android (Jetpack Compose) + FastAPI research backend.
 
@@ -16,4 +16,6 @@ For Windows CMD use `set FOOTBALL_DATA_API_KEY=YOUR_TOKEN`. Expose backend throu
 
 `GET /health` checks status. `GET /fixtures/PL` returns real scheduled fixtures from football-data.org if the provider is configured. Demo predictions are separate from real fixtures.
 
-See `V0_4_RELEASE_NOTES.md` for limits.
+Tahmin motoru, yeni uçlar ve ölçülen sonuçlar için `V3_RELEASE_NOTES.md` dosyasına bakın.
+
+Optional: `PALA_CACHE_DIR=/path` stores downloaded seasons on disk.

@@ -10,10 +10,13 @@ from .analysis_v06 import normalize, estimate, backtest
 from .markets import extra_markets
 from .turkey import fixtures as turkey_fixtures, raw_matches as turkey_raw, TurkeyFeedError
 from .event_stats import get_event_estimates
+from datetime import datetime, timezone
+from . import engine
+from .history import LEAGUES as ENGINE_LEAGUES, HistoryError
 
 FREE_LEAGUE_NAMES = {'BL1':'Bundesliga','BL2':'2. Bundesliga','BL3':'3. Liga','UCL':'Şampiyonlar Ligi','DFB':'Almanya Kupası','PLFREE':'Premier League (topluluk)','LALIGA':'La Liga (topluluk)','UEL':'Avrupa Ligi','WBL':'Kadınlar Bundesliga','NLA':'Uluslar Ligi A','RLN':'Regionalliga Nord','RLNO':'Regionalliga Nordost'}
 
-app = FastAPI(title='PALA AI SCORE - Research API', version='1.4.0')
+app = FastAPI(title='PALA AI SCORE - Research API', version='3.0.0')
 
 _RESEARCH_CACHE = {}
 _RESEARCH_LOCK = Lock()
@@ -42,7 +45,7 @@ class MatchInput(BaseModel):
 
 @app.get('/health')
 def health():
-    return {'status':'ok','version':'1.3.0','mode':'research','keyless_leagues':list(LEAGUES)}
+    return {'status':'ok','version':'3.0.0','mode':'research','keyless_leagues':list(LEAGUES)}
 
 @app.get('/leagues')
 def leagues():
@@ -90,6 +93,21 @@ def research(competition: str, match_id: str):
     home = (target.get('team1') or {}).get('teamName')
     away = (target.get('team2') or {}).get('teamName')
     before = target.get('matchDateTimeUTC')
+    if competition in ENGINE_LEAGUES and home and away:
+        try:
+            kickoff = datetime.fromisoformat(before.replace('Z', '+00:00')) if before else None
+            if kickoff is not None and kickoff.tzinfo is None:
+                kickoff = kickoff.replace(tzinfo=timezone.utc)
+            analysis, markets, full = engine.research_payload(competition, home, away, kickoff)
+            return _cache_put((competition, match_id), {
+                'source': full['model']['data_source'], 'competition': competition, 'match_id': match_id,
+                'status': 'estimated', 'analysis': analysis, 'markets': markets, 'value': full['value'],
+                'model': full['model'], 'expected_goals': full['expected_goals'],
+                'validation': {'status': 'available_on_demand', 'endpoint': f'/validation/{competition}'},
+                'event_markets': get_event_estimates(home, away) if competition == 'TR1' else {'corners': {'status': 'unavailable'}, 'yellow_cards': {'status': 'unavailable'}, 'red_cards': {'status': 'unavailable'}, 'penalties': {'status': 'unavailable'}},
+                'note': engine.DISCLAIMER})
+        except (HistoryError, ValueError):
+            pass   # fall back to the original single-season estimate below
     history = normalize(raw)
     result = estimate(history, home, away, before=before) if home and away and before else None
     return _cache_put((competition, match_id), {'source':'FixtureDownload 2026/27' if competition == 'TR1' else 'OpenLigaDB (community data)', 'competition':competition, 'match_id':match_id, 'status':'estimated' if result else 'insufficient_data', 'analysis':result, 'markets':extra_markets(result) if result else None, 'validation':{'status':'available_on_demand','note':'Full historical backtest excluded from interactive match request to reduce latency'}, 'event_markets':get_event_estimates(home, away) if competition == 'TR1' else {'corners':{'status':'unavailable'},'yellow_cards':{'status':'unavailable'},'red_cards':{'status':'unavailable'},'penalties':{'status':'unavailable'}}, 'note':'Research-only estimates; past match scores are not xG. Data may be incomplete.'})
@@ -98,6 +116,11 @@ def research(competition: str, match_id: str):
 @app.get('/validation/{competition}')
 def validation(competition: str):
     """Expensive walk-forward validation is deliberately separate from match loading."""
+    if competition in ENGINE_LEAGUES:
+        try:
+            return {'competition': competition, 'validation': engine.league_backtest(competition)}
+        except (HistoryError, ValueError):
+            pass
     if competition != 'TR1' and competition not in LEAGUES:
         raise HTTPException(status_code=400, detail='Unsupported competition')
     cached = _cache_get(('validation', competition))
@@ -108,3 +131,59 @@ def validation(competition: str):
     except (OpenLigaError, TurkeyFeedError) as exc:
         raise HTTPException(status_code=503, detail='Historical provider unavailable') from exc
     return _cache_put(('validation', competition), {'competition':competition,'validation':backtest(normalize(raw))})
+
+
+# ------------------------------------------------------------------ v3 engine
+@app.get('/v3/leagues')
+def v3_leagues():
+    return {'leagues': [{'code': k, 'name': v['name'], 'odds_source': 'fd' in v} for k, v in ENGINE_LEAGUES.items()
+                        if k not in ('PLFREE', 'LALIGA')], 'method': engine.METHOD}
+
+
+@app.get('/v3/upcoming/{league}')
+def v3_upcoming(league: str, days: int = 10):
+    if league not in ENGINE_LEAGUES:
+        raise HTTPException(status_code=400, detail='Unsupported league')
+    try:
+        return engine.upcoming(league, days=max(1, min(days, 30)))
+    except (HistoryError, ValueError) as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@app.get('/v3/predict/{league}')
+def v3_predict(league: str, home: str, away: str, odds_home: float | None = None,
+               odds_draw: float | None = None, odds_away: float | None = None):
+    """Predict any pairing. Optionally pass your bookmaker's odds to get a value check."""
+    if league not in ENGINE_LEAGUES:
+        raise HTTPException(status_code=400, detail='Unsupported league')
+    odds = None
+    if odds_home and odds_draw and odds_away:
+        if min(odds_home, odds_draw, odds_away) <= 1.0:
+            raise HTTPException(status_code=422, detail='Odds must be greater than 1.0')
+        odds = {'H': odds_home, 'D': odds_draw, 'A': odds_away}
+    try:
+        return engine.predict_match(league, home, away, odds=odds)
+    except (HistoryError, ValueError) as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@app.get('/v3/ratings/{league}')
+def v3_ratings(league: str):
+    if league not in ENGINE_LEAGUES:
+        raise HTTPException(status_code=400, detail='Unsupported league')
+    try:
+        model, _, source = engine.get_model(league)
+    except (HistoryError, ValueError) as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    return {'league': league, 'data_source': source, 'teams': model.team_ratings(),
+            'note': 'attack > 1 ortalamadan fazla gol atar; defence < 1 ortalamadan az gol yer.'}
+
+
+@app.get('/v3/backtest/{league}')
+def v3_backtest(league: str, seasons: int = 2):
+    if league not in ENGINE_LEAGUES:
+        raise HTTPException(status_code=400, detail='Unsupported league')
+    try:
+        return engine.league_backtest(league, seasons=max(1, min(seasons, 5)))
+    except (HistoryError, ValueError) as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
