@@ -217,8 +217,8 @@ def parse_football_data_csv(content, season: int | None = None, *, require_resul
             'date': date, 'home': home, 'away': away, 'hg': hg, 'ag': ag,
             # pre-match market (average across bookmakers, else Bet365/Pinnacle)
             'odds': _triple(row, ('Avg', 'B365', 'PS', 'BbAv', 'WH')),
-            # closing line: the sharpest public benchmark
-            'odds_close': _triple(row, ('PSC', 'AvgC', 'B365C')),
+            # closing line, same bookmaker basket as the pre-match odds (fair CLV)
+            'odds_close': _triple(row, ('AvgC', 'PSC', 'B365C')),
             'ou25': {'over': over, 'under': under} if over and under else None,
             'stats': {k: v for k, v in stats.items() if v is not None},
             'season': season, 'div': (row.get('Div') or '').strip(),

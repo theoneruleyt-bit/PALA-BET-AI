@@ -16,7 +16,7 @@ from .history import LEAGUES as ENGINE_LEAGUES, HistoryError
 
 FREE_LEAGUE_NAMES = {'BL1':'Bundesliga','BL2':'2. Bundesliga','BL3':'3. Liga','UCL':'Şampiyonlar Ligi','DFB':'Almanya Kupası','PLFREE':'Premier League (topluluk)','LALIGA':'La Liga (topluluk)','UEL':'Avrupa Ligi','WBL':'Kadınlar Bundesliga','NLA':'Uluslar Ligi A','RLN':'Regionalliga Nord','RLNO':'Regionalliga Nordost'}
 
-app = FastAPI(title='PALA AI SCORE - Research API', version='3.0.0')
+app = FastAPI(title='PALA AI SCORE - Research API', version='3.1.0')
 
 _RESEARCH_CACHE = {}
 _RESEARCH_LOCK = Lock()
@@ -45,7 +45,7 @@ class MatchInput(BaseModel):
 
 @app.get('/health')
 def health():
-    return {'status':'ok','version':'3.0.0','mode':'research','keyless_leagues':list(LEAGUES)}
+    return {'status':'ok','version':'3.1.0','mode':'research','keyless_leagues':list(LEAGUES)}
 
 @app.get('/leagues')
 def leagues():
@@ -180,10 +180,15 @@ def v3_ratings(league: str):
 
 
 @app.get('/v3/backtest/{league}')
-def v3_backtest(league: str, seasons: int = 2):
+def v3_backtest(league: str, seasons: int = 2, blend: float | None = None,
+                shots_mix: float | None = None, min_edge: float = 0.05):
+    """Walk-forward test. Optional overrides let you compare model settings."""
     if league not in ENGINE_LEAGUES:
         raise HTTPException(status_code=400, detail='Unsupported league')
+    if (blend is not None and not 0 <= blend <= 1) or (shots_mix is not None and not 0 <= shots_mix <= 1)             or not 0 <= min_edge <= 0.5:
+        raise HTTPException(status_code=422, detail='blend/shots_mix must be in [0,1], min_edge in [0,0.5]')
     try:
-        return engine.league_backtest(league, seasons=max(1, min(seasons, 5)))
+        return engine.league_backtest(league, seasons=max(1, min(seasons, 5)), blend=blend,
+                                      shots_mix=shots_mix, min_edge=min_edge)
     except (HistoryError, ValueError) as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc

@@ -6,7 +6,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app import backtest, dixon_coles as dc, engine, history
-from app.value import assess, implied_probabilities
+from app.value import assess, implied_probabilities, pool
 
 START = datetime(2023, 8, 1, tzinfo=timezone.utc)
 STRENGTH = {'Strong': (0.45, -0.40), 'Good': (0.2, -0.15), 'Mid1': (0, 0), 'Mid2': (0, 0),
@@ -26,10 +26,11 @@ def synthetic(seasons=3, seed=1):
                     lh = math.exp(0.15 + 0.25 + STRENGTH[h][0] + STRENGTH[a][1])
                     la = math.exp(0.15 + STRENGTH[a][0] + STRENGTH[h][1])
                     hg, ag = int(rng.poisson(lh)), int(rng.poisson(la))
+                    hst, ast_ = int(rng.poisson(lh * 3.2)), int(rng.poisson(la * 3.2))
                     p = dc.markets_from_matrix(dc.score_matrix(lh, la))['1x2']
                     odds = {'H': round(0.95 / p['home'], 2), 'D': round(0.95 / p['draw'], 2), 'A': round(0.95 / p['away'], 2)}
                     out.append({'date': START + timedelta(days=day), 'home': h, 'away': a, 'hg': hg, 'ag': ag,
-                                'odds': odds, 'odds_close': odds, 'ou25': None, 'stats': {}, 'season': 2023 + s})
+                                'odds': odds, 'odds_close': odds, 'ou25': None, 'stats': {'HST': hst, 'AST': ast_}, 'season': 2023 + s})
                     day += 1
     return out
 
@@ -118,6 +119,7 @@ def test_v3_endpoints_offline(monkeypatch):
     monkeypatch.setattr(engine, 'load_history', lambda league, n_seasons=4: (m, 'synthetic'))
     monkeypatch.setattr(engine, 'load_fd_upcoming', lambda div: [])
     engine._models.clear(); engine._backtests.clear()
+    monkeypatch.setattr(engine, '_validating', {'TR1'})   # no background validation thread in tests
     from app.main import app
     c = TestClient(app)
     r = c.get('/v3/predict/TR1', params={'home': 'Strong', 'away': 'Poor', 'odds_home': 1.5, 'odds_draw': 4.5, 'odds_away': 7})
@@ -129,3 +131,51 @@ def test_v3_endpoints_offline(monkeypatch):
     assert c.get('/v3/predict/XX', params={'home': 'a', 'away': 'b'}).status_code == 400
     assert c.get('/v3/predict/TR1', params={'home': 'a', 'away': 'b', 'odds_home': 1, 'odds_draw': 3, 'odds_away': 3}).status_code == 422
     engine._models.clear()
+
+
+def test_gate_disables_recommendations():
+    probs = {'home': 0.55, 'draw': 0.25, 'away': 0.20}
+    res = assess(probs, {'H': 2.10, 'D': 3.6, 'A': 4.0}, enabled=False, gate_reason='kapalı')
+    assert res['recommendation'] is None and res['recommendations_enabled'] is False
+    assert not any(r['value'] for r in res['outcomes']) and res['message'] == 'kapalı'
+
+
+def test_pool_moves_toward_market():
+    model, market = (0.6, 0.25, 0.15), (0.45, 0.30, 0.25)
+    assert pool(model, market, 1.0) == model
+    half = pool(model, market, 0.5)
+    assert abs(sum(half) - 1) < 1e-9 and market[0] < half[0] < model[0]
+    assert pool(model, market, 0.0) == pytest.approx(market)
+
+
+def test_shots_mix_fit_runs_and_keeps_order():
+    m = synthetic()
+    model = dc.fit(m, m[-1]['date'] + timedelta(days=1), shots_mix=0.5)
+    att = dict(zip(model.teams, model.attack))
+    assert att['Strong'] > att['Mid1'] > att['Poor']
+
+
+def test_backtest_blend_and_gate():
+    m = synthetic()
+    r = backtest.run(m, test_from=START + timedelta(days=150), refit_days=30, blend=0.5, shots_mix=0.3)
+    assert r['config'] == {'blend': 0.5, 'shots_mix': 0.3, 'half_life': dc.HALF_LIFE_DAYS, 'min_edge': 0.05}
+    assert 'blended' in r['market_comparison']
+    assert backtest.passes_gate({'value_betting': {'bets': 100, 'roi': 0.03, 'closing_line_value': 0.01}})
+    assert not backtest.passes_gate({'value_betting': {'bets': 100, 'roi': 0.03, 'closing_line_value': -0.01}})
+    assert not backtest.passes_gate({'value_betting': {'bets': 20, 'roi': 0.3, 'closing_line_value': 0.05}})
+    assert not backtest.passes_gate(None)
+
+
+def test_engine_gate_uses_cached_backtest(monkeypatch):
+    monkeypatch.setattr(engine, '_validating', set())
+    engine._backtests.clear()
+    started = []
+    monkeypatch.setattr(engine, 'Thread', lambda target, daemon: type('T', (), {'start': lambda self: started.append(1)})())
+    ok, reason = engine.recommendation_gate('BL1')
+    assert not ok and 'doğrulanıyor' in reason and started == [1]
+    engine._backtests[engine._production_key('BL1')] = (engine.time.monotonic(), {'value_betting': {'bets': 90, 'roi': 0.04, 'closing_line_value': 0.02}})
+    assert engine.recommendation_gate('BL1') == (True, '')
+    engine._backtests[engine._production_key('BL1')] = (engine.time.monotonic(), {'value_betting': {'bets': 90, 'roi': -0.1, 'closing_line_value': -0.02}})
+    ok, reason = engine.recommendation_gate('BL1')
+    assert not ok and 'yenemedi' in reason
+    engine._backtests.clear()

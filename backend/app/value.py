@@ -11,6 +11,15 @@ def implied_probabilities(odds: dict) -> tuple[float, float, float]:
     return tuple(x / s for x in inv)
 
 
+def pool(model: tuple, market: tuple, weight: float) -> tuple:
+    """Log-linear pooling: weight=1 pure model, weight=0 pure market."""
+    if weight >= 1:
+        return tuple(model)
+    raw = [max(p, 1e-9) ** weight * max(q, 1e-9) ** (1 - weight) for p, q in zip(model, market)]
+    s = sum(raw)
+    return tuple(x / s for x in raw)
+
+
 def margin(odds: dict) -> float:
     return sum(1 / odds[k] for k, _, _ in KEYS) - 1
 
@@ -21,7 +30,7 @@ def kelly_fraction(p: float, o: float) -> float:
 
 
 def assess(probs: dict, odds: dict | None, *, min_edge: float = 0.05, max_odds: float = 6.0,
-           kelly_scale: float = 0.25, max_stake: float = 0.02):
+           kelly_scale: float = 0.25, max_stake: float = 0.02, enabled: bool = True, gate_reason: str = ''):
     """Return a per-outcome comparison and an overall recommendation.
 
     Stakes are quarter-Kelly capped at 2% of bankroll: conservative on purpose.
@@ -41,7 +50,15 @@ def assess(probs: dict, odds: dict | None, *, min_edge: float = 0.05, max_odds: 
                      'suggested_stake_pct': round(stake * 100, 2) if ev > min_edge and o <= max_odds else 0.0})
     picks = [r for r in rows if r['value']]
     best = max(picks, key=lambda r: r['expected_value']) if picks else None
-    return {'status': 'ok', 'bookmaker_margin': round(margin(odds), 4), 'outcomes': rows,
+    if not enabled:
+        for r in rows:
+            r['value'] = False
+            r['suggested_stake_pct'] = 0.0
+        return {'status': 'ok', 'recommendations_enabled': False, 'bookmaker_margin': round(margin(odds), 4),
+                'outcomes': rows, 'recommendation': None,
+                'message': gate_reason or 'Bu ligde model geçmiş testte piyasayı yenemedi; öneri verilmiyor. Tablo yalnızca bilgi amaçlıdır.',
+                'rule': 'Öneriler yalnızca geçmiş testte pozitif getiri ve pozitif kapanış oranı farkı olan liglerde açılır.'}
+    return {'status': 'ok', 'recommendations_enabled': True, 'bookmaker_margin': round(margin(odds), 4), 'outcomes': rows,
             'recommendation': ({'outcome': best['outcome'], 'odds': best['odds'],
                                 'expected_value': best['expected_value'], 'stake_pct': best['suggested_stake_pct']}
                                if best else None),

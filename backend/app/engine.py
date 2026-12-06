@@ -4,18 +4,24 @@ from __future__ import annotations
 import math
 import time
 from datetime import datetime, timedelta, timezone
-from threading import Lock
+from threading import Lock, Thread
 
 from . import dixon_coles as dc
 from . import backtest
 from .history import LEAGUES, HistoryError, load_fd_upcoming, load_history, resolve_team, canonical
-from .value import assess
+from .value import assess, implied_probabilities, pool
 
 _MODEL_TTL = 3600
 _BT_TTL = 12 * 3600
 _models: dict = {}
 _backtests: dict = {}
 _lock = Lock()
+_validating: set = set()
+
+# Production settings. Chosen by walk-forward backtests against real odds
+# (see /v3/backtest/{league}?blend=..&shots_mix=..). blend = model weight
+# when pooling with the market's implied probabilities.
+CONFIG = {'blend': 1.0, 'shots_mix': 0.0}
 
 METHOD = 'Dixon-Coles (takım hücum/savunma gücü, rakip gücü, ev avantajı, zaman ağırlığı, beraberlik düzeltmesi)'
 DISCLAIMER = 'Olasılık tahminidir, garanti değildir. Bahis oranları da güçlü modellere dayanır; uzun vadede kazanmak zordur.'
@@ -29,7 +35,7 @@ def get_model(league: str, *, now: datetime | None = None):
             return item[1]
     matches, source = load_history(league)
     ref = now or datetime.now(timezone.utc)
-    model = dc.fit(matches, ref)
+    model = dc.fit(matches, ref, shots_mix=CONFIG['shots_mix'])
     value = (model, matches, source)
     if now is None:
         with _lock:
@@ -56,6 +62,11 @@ def predict_match(league: str, home: str, away: str, *, kickoff: datetime | None
     probs = mk['1x2']
     if odds is None:
         odds = find_odds(league, h or home, a or away, kickoff)
+    decision = probs
+    if odds:
+        b = pool((probs['home'], probs['draw'], probs['away']), implied_probabilities(odds), CONFIG['blend'])
+        decision = {'home': b[0], 'draw': b[1], 'away': b[2]}
+    gate_ok, gate_reason = recommendation_gate(league)
     before = kickoff or datetime.now(timezone.utc)
     w = model.weights_by_team
     confidence = 'yüksek' if h and a and min(w.get(h, 0), w.get(a, 0)) >= 25 else ('orta' if h and a else 'düşük')
@@ -66,7 +77,7 @@ def predict_match(league: str, home: str, away: str, *, kickoff: datetime | None
                           'under25': mk['goal_lines']['2.5']['under'], 'btts': mk['btts']['yes']},
         'markets': mk,
         'form': {'home': _team_form(matches, h, before) if h else '', 'away': _team_form(matches, a, before) if a else ''},
-        'value': assess(probs, odds),
+        'value': assess(decision, odds, enabled=gate_ok, gate_reason=gate_reason),
         'confidence': confidence,
         'model': {'method': METHOD, 'fitted_at': model.fitted_at.isoformat(), 'training_matches': model.n_matches,
                   'home_advantage': round(math.exp(model.home_adv), 3),
@@ -141,18 +152,59 @@ def _fallback_fixtures(league):
     return res
 
 
-def league_backtest(league: str, seasons: int = 2):
+def league_backtest(league: str, seasons: int = 2, *, blend: float | None = None,
+                    shots_mix: float | None = None, min_edge: float = 0.05):
+    blend = CONFIG['blend'] if blend is None else blend
+    shots_mix = CONFIG['shots_mix'] if shots_mix is None else shots_mix
+    key = (league, seasons, round(blend, 3), round(shots_mix, 3), round(min_edge, 3))
     with _lock:
-        item = _backtests.get((league, seasons))
+        item = _backtests.get(key)
         if item and time.monotonic() - item[0] < _BT_TTL:
             return item[1]
     matches, source = load_history(league, n_seasons=seasons + 2)
     first = max(m['season'] for m in matches) - seasons + 1
     start = min(m['date'] for m in matches if m['season'] == first)
-    result = {'league': league, 'data_source': source, **backtest.run(matches, test_from=start)}
+    result = {'league': league, 'data_source': source,
+              **backtest.run(matches, test_from=start, blend=blend, shots_mix=shots_mix, min_edge=min_edge)}
+    result['recommendations_enabled'] = backtest.passes_gate(result)
     with _lock:
-        _backtests[(league, seasons)] = (time.monotonic(), result)
+        _backtests[key] = (time.monotonic(), result)
     return result
+
+
+def _production_key(league):
+    return (league, 2, round(CONFIG['blend'], 3), round(CONFIG['shots_mix'], 3), 0.05)
+
+
+def recommendation_gate(league: str):
+    """(enabled, reason). Recommendations stay off until the league's
+    walk-forward backtest with production settings shows positive ROI and CLV.
+    The backtest is started in the background on first use."""
+    with _lock:
+        item = _backtests.get(_production_key(league))
+        result = item[1] if item and time.monotonic() - item[0] < _BT_TTL else None
+        start = result is None and league not in _validating
+        if start:
+            _validating.add(league)
+    if start:
+        def work():
+            try:
+                league_backtest(league)
+            except Exception:
+                pass
+            finally:
+                with _lock:
+                    _validating.discard(league)
+        Thread(target=work, daemon=True).start()
+    if result is None:
+        return False, 'Model bu ligde geçmiş verilerle doğrulanıyor; doğrulama bitene kadar öneri verilmiyor.'
+    if backtest.passes_gate(result):
+        return True, ''
+    vb = result.get('value_betting')
+    if not vb or not vb.get('bets'):
+        return False, 'Geçmiş oran verisi olmadığı için model piyasaya karşı doğrulanamadı; öneri verilmiyor.'
+    return False, (f"Bu ligde model geçmiş testte piyasayı yenemedi (getiri {vb.get('roi', 0):+.1%}). "
+                   'Öneri verilmiyor; tablo yalnızca bilgi amaçlıdır.')
 
 
 def research_payload(league: str, home: str, away: str, kickoff: datetime | None):

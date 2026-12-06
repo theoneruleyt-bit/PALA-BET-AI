@@ -90,7 +90,9 @@ def score_matrix(lh: float, la: float, rho: float = 0.0, max_goals: int = MAX_GO
 
 
 def fit(matches: list[dict], ref_date: datetime, *, half_life: float = HALF_LIFE_DAYS,
-        ridge: float = RIDGE, max_age_days: int = 1500) -> DixonColes:
+        ridge: float = RIDGE, max_age_days: int = 1500, shots_mix: float = 0.0) -> DixonColes:
+    """shots_mix > 0 blends goals with a shots-on-target goal estimate
+    (goals are noisy; shots on target are a steadier signal of team strength)."""
     train = [m for m in matches if m['date'] < ref_date and (ref_date - m['date']).days <= max_age_days]
     if len(train) < 30:
         raise ValueError('Not enough matches to fit')
@@ -104,6 +106,17 @@ def fit(matches: list[dict], ref_date: datetime, *, half_life: float = HALF_LIFE
     age = np.array([(ref_date - m['date']).total_seconds() / 86400 for m in train])
     w = np.exp(-math.log(2) / half_life * age)
 
+    # target "goals" for the strength fit (rho still uses the real scores)
+    th, ta = hg.copy(), ag.copy()
+    if shots_mix > 0:
+        hst = np.array([(m.get('stats') or {}).get('HST', np.nan) for m in train], dtype=float)
+        ast = np.array([(m.get('stats') or {}).get('AST', np.nan) for m in train], dtype=float)
+        ok = ~np.isnan(hst) & ~np.isnan(ast)
+        if ok.sum() >= 30 and (hst[ok] + ast[ok]).sum() > 0:
+            conv = (hg[ok] + ag[ok]).sum() / (hst[ok] + ast[ok]).sum()
+            th[ok] = (1 - shots_mix) * hg[ok] + shots_mix * conv * hst[ok]
+            ta[ok] = (1 - shots_mix) * ag[ok] + shots_mix * conv * ast[ok]
+
     # priors: newly promoted teams (absent from earlier seasons) start below average
     last_season = max((m.get('season') or 0) for m in train)
     seen_before = {m[s] for m in train if (m.get('season') or 0) < last_season for s in ('home', 'away')}
@@ -111,7 +124,7 @@ def fit(matches: list[dict], ref_date: datetime, *, half_life: float = HALF_LIFE
     prior_a = np.where(newcomer, NEWCOMER_ATTACK, 0.0)
     prior_d = np.where(newcomer, NEWCOMER_DEFENCE, 0.0)
 
-    base = math.log(max((hg * w).sum() + (ag * w).sum(), 1e-6) / (2 * w.sum()))
+    base = math.log(max((th * w).sum() + (ta * w).sum(), 1e-6) / (2 * w.sum()))
 
     def unpack(p):
         return p[0], p[1], p[2:2 + n], p[2 + n:]
@@ -121,9 +134,9 @@ def fit(matches: list[dict], ref_date: datetime, *, half_life: float = HALF_LIFE
         lh_log = mu + home + att[hi] + dfc[ai]
         la_log = mu + att[ai] + dfc[hi]
         lh, la = np.exp(lh_log), np.exp(la_log)
-        val = (w * (lh - hg * lh_log + la - ag * la_log)).sum()
+        val = (w * (lh - th * lh_log + la - ta * la_log)).sum()
         val += ridge * (((att - prior_a) ** 2).sum() + ((dfc - prior_d) ** 2).sum())
-        rh, ra = w * (lh - hg), w * (la - ag)
+        rh, ra = w * (lh - th), w * (la - ta)
         g = np.empty_like(p)
         g[0] = rh.sum() + ra.sum()
         g[1] = rh.sum()
