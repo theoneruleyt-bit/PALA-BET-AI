@@ -389,7 +389,7 @@ private fun MatchDetailScreen(base: String, league: String, match: Match, onBack
                         "Değer" -> item { ValuePanel(base, league, match.home, match.away, r.optJSONObject("value")) }
                         "Goller" -> item { GoalMarkets(r) }
                         "Korner & Kart" -> item { EventMarkets(r.optJSONObject("event_markets")) }
-                        "H2H" -> item { HeadToHead(r.optJSONObject("analysis")?.optJSONArray("h2h"), match.home) }
+                        "H2H" -> item { HeadToHead(r.optJSONObject("analysis")?.optJSONArray("h2h"), match.home, match.away) }
                     }
                 }
             }
@@ -512,9 +512,10 @@ private fun EventMarkets(event: JSONObject?) {
 }
 
 @Composable
-private fun HeadToHead(arr: org.json.JSONArray?, home: String) {
+private fun HeadToHead(arr: org.json.JSONArray?, home: String, away: String) {
+    fun display(n: String) = when { sameTeam(n, home) -> home; sameTeam(n, away) -> away; else -> n }
     Panel {
-        SectionLabel("Son karşılaşmalar")
+        SectionLabel("Son karşılaşmalar • galibiyetler")
         Spacer(Modifier.height(8.dp))
         if (arr == null || arr.length() == 0) {
             Text(if (arr == null) "Sunucu güncellendiğinde son karşılaşmalar burada görünecek." else "Son 4 sezonda bu iki takım karşılaşmamış.", color = muted, fontSize = 13.sp)
@@ -529,17 +530,17 @@ private fun HeadToHead(arr: org.json.JSONArray?, home: String) {
             if (gf > ga) w++ else if (gf == ga) d++ else l++
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            CountTile("$home kazandı", "$w", mint, Modifier.weight(1f))
+            CountTile(home, "$w", mint, Modifier.weight(1f))
             CountTile("Beraberlik", "$d", muted, Modifier.weight(1f))
-            CountTile("Rakip kazandı", "$l", purple, Modifier.weight(1f))
+            CountTile(away, "$l", purple, Modifier.weight(1f))
         }
         Spacer(Modifier.height(10.dp))
         rows.forEach { g ->
             Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(g.optString("date"), color = muted, fontSize = 11.sp, modifier = Modifier.width(78.dp))
-                Text(g.optString("home"), color = white, fontSize = 13.sp, modifier = Modifier.weight(1f), textAlign = TextAlign.End, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(display(g.optString("home")), color = white, fontSize = 13.sp, modifier = Modifier.weight(1f), textAlign = TextAlign.End, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text("${g.optInt("hg")} - ${g.optInt("ag")}", color = gold, fontWeight = FontWeight.Bold, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 10.dp))
-                Text(g.optString("away"), color = white, fontSize = 13.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(display(g.optString("away")), color = white, fontSize = 13.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             HorizontalDivider(color = line.copy(alpha = .5f))
         }
@@ -550,7 +551,7 @@ private fun HeadToHead(arr: org.json.JSONArray?, home: String) {
 private fun CountTile(title: String, value: String, color: androidx.compose.ui.graphics.Color, modifier: Modifier) {
     Column(modifier.clip(RoundedCornerShape(12.dp)).background(surface2).padding(10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         Text(value, color = color, fontSize = 20.sp, fontWeight = FontWeight.Bold)
-        Text(title, color = muted, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(title, color = muted, fontSize = 11.sp, maxLines = 2, textAlign = TextAlign.Center, lineHeight = 13.sp)
     }
 }
 
